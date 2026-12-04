@@ -10,31 +10,17 @@ where node >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] Node.js not found. The "node" folder is missing - prepare the package with publish.bat
   echo         or install Node.js 22.12+ ^(LTS recommended^).
-  pause
-  exit /b 1
+  goto :fail
 )
 
-if not exist "node_modules\vite\bin\vite.js" (
-  echo [ERROR] The node_modules folder is missing. Prepare the package with publish.bat on a computer
-  echo         with internet access and copy the whole publish folder.
-  pause
-  exit /b 1
-)
-
-if not exist "dist\index.html" (
-  echo No build found - building the app...
-  node node_modules\vite\bin\vite.js build
-  if errorlevel 1 (
-    echo [ERROR] Build failed.
-    pause
-    exit /b 1
-  )
-)
-
-echo Gold Miner: http://localhost:4173/game/goldminer/ ^(prefix = BASE_PATH in .env, default /game/goldminer^)
-echo After changing BASE_PATH delete the "dist" folder - it is rebuilt on the next start.
+rem All arguments are passed on, e.g.:  start.bat --port 4180   start.bat --host   start.bat --build
+rem The key for the arms (ARM_API_KEY) is read from .env in this folder or from the environment.
 echo To stop the server, close this window or press Ctrl+C.
-rem To share the game on the local network, add --host at the end of the line below.
-node node_modules\vite\bin\vite.js preview --port 4173 --strictPort
+node "%~dp0server.mjs" %*
+if errorlevel 1 goto :fail
+exit /b 0
 
-pause
+:fail
+rem Set GOLDMINER_NO_PAUSE=1 when start.bat is run by another program (no console to press a key in).
+if not defined GOLDMINER_NO_PAUSE pause
+exit /b 1

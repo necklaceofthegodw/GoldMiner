@@ -42,7 +42,7 @@ npm run dev
 
 ```bash
 npm run build
-npm run preview
+node server.mjs            # or: npm run preview
 ```
 
 ## Offline Deployment (Windows laptops without internet)
@@ -60,24 +60,54 @@ localStorage outbox and are retried.
   - downloads the portable Node.js 26 zip (`win-x64`) from nodejs.org, verifies its
     SHA256 and caches it in `.cache/node/`,
   - creates `publish/` with `dist/`, the API files needed by `vite preview`,
-    `start.bat`, `portal_launch_test.html`, `.env.example`, the portable Node.js in
+    `server.mjs`, `start.bat`, `portal_launch_test.html`, `.env.example`, the portable Node.js in
     `publish/node/` and all modules installed by `npm ci` with that Node.js.
   Existing `publish/logs/` are kept. Options: `-NodeMajor 26 -Arch win-x64 -OutDir publish`.
-- `.env` is **not** copied. Without it the default arm URLs are used without API keys;
-  create `publish/.env` from `.env.example` on the target if keys are needed.
+- `.env` is **not** copied. Create `publish/.env` from `.env.example` on the target and set
+  `ARM_API_KEY` - without it no decision reaches the arm (the server logs a warning at start).
 - Copy the **whole `publish` folder** to each laptop. Nothing has to be installed there.
 
 ### 2. Run (on the offline laptop)
 
 Double-click **`start.bat`** in the copied folder. It uses the bundled `node\node.exe`
-(falling back to a system Node.js), checks that `node_modules` is present,
-builds `dist` if missing, and starts the server at `http://localhost:4173/game/goldminer/`
+(falling back to a system Node.js) and runs `server.mjs`, which builds `dist` if it is missing
+or was built for another `BASE_PATH`, and starts the server at `http://localhost:4173/game/goldminer/`
 (it does not open a browser). Close the window or press Ctrl+C to stop it.
 Decision CSV logs are written to the `logs/` folder next to `start.bat`.
 
-To let another computer in the local network connect, add `--host` at the end of the
-`vite preview` line in `start.bat`, open `http://<server-IP>:4173/game/goldminer/` on the other
-computer, and allow Node.js in Windows Firewall (private network) when prompted.
+Arguments are passed on: `start.bat --port 4180`, `start.bat --build` (force a rebuild).
+To let another computer in the local network connect, run `start.bat --host`, open
+`http://<server-IP>:4173/game/goldminer/` on the other computer, and allow Node.js in
+Windows Firewall (private network) when prompted.
+
+### Running the server (start.bat, systemd, another program)
+
+`server.mjs` is the single entry point:
+
+```
+node server.mjs [--port 4173] [--host [address]] [--build]
+```
+
+- It works from any working directory: `.env`, `dist` and `logs` are always taken from the
+  folder of `server.mjs`. Real environment variables take precedence over `.env`.
+- It never waits for a key press and logs to stdout/stderr. Exit code 0 = normal stop,
+  1 = error (missing Vite, failed build, port taken). SIGINT/SIGTERM stop it cleanly.
+- From another program (e.g. the C# portal) start `node\node.exe` (or `node`) with arguments
+  `server.mjs --port 4173` and the game folder as the working directory. Do not use `npm`
+  or `start.bat` for that - they add an extra process. If `start.bat` must be used, set
+  `GOLDMINER_NO_PAUSE=1` so it does not wait for a key after an error.
+- Linux / systemd (example; `npm ci` must install dev dependencies, as Vite is one of them):
+
+  ```ini
+  [Service]
+  WorkingDirectory=/opt/bell-experiment-game-goldminer/app
+  ExecStart=/usr/bin/node /opt/bell-experiment-game-goldminer/app/server.mjs --port 4173 --host 127.0.0.1
+  # ARM_API_KEY from .env in the app folder, or from a separate file:
+  # EnvironmentFile=/etc/bell-experiment-game-goldminer.env
+  Restart=on-failure
+  ```
+
+  Use `--host 127.0.0.1` behind Apache: the default `localhost` may bind to IPv6 (`::1`) only.
 
 ### 3. Test a portal launch
 
@@ -128,7 +158,7 @@ The body contains only these five fields:
 ```json
 {
   "playerId": "participant-123",
-  "armEndpoint": "http://157.158.83.183:8001/api/v1/data",
+  "armEndpoint": "http://<arm-address>:<port>/api/v1/data",
   "returnEndpoint": "https://portal.example/",
   "startAt": "2026-11-13T12:00:00Z",
   "endAt": "2026-11-13T12:10:00Z"
@@ -156,28 +186,30 @@ Timing uses the participant computer's clock; clocks must be synchronized.
 Pending bits generated before the cutoff may still be delivered/retried afterward.
 Without a portal launch, standalone play keeps its five-second automatic start.
 
-### Backend `.env` (same names as BatyskafWeb)
+### Backend `.env`
 
 ```dotenv
-ARM_ALICE_URL=http://157.158.83.183:8001/api/v1/data
-ARM_ALICE_API_KEY=
-ARM_BOB_URL=http://157.158.83.183:8002/api/v1/data
-ARM_BOB_API_KEY=
+ARM_API_KEY=
 BLOB_READ_WRITE_TOKEN=
 ```
 
-`.env` is ignored by Git. `.env.example` is the template. Restart Vite after edits;
-on Vercel set these variables in project settings and deploy. Arm API keys stay
-on the backend and are included as `X-API-Key` when set. The game ID is `goldminer`.
-The browser forwards decisions through `<prefix>/api/arm?armEndpoint=...`, using the exact
-portal destination. To prevent an open proxy, that destination must match one
-of `ARM_ALICE_URL` / `ARM_BOB_URL` (defaults above); unknown destinations are rejected.
-There is no extra arm name, game ID or API key required from the portal.
-The backend must have network access to POLSL. The relay is supported in Vite
-dev/preview and Vercel functions, and adds one network hop without storing bits.
+`.env` (next to `server.mjs`) is ignored by Git. `.env.example` is the template. Restart the
+server after edits; on Vercel set these variables in project settings and deploy.
 
-Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`, optional
-`X-API-Key`, and `Content-Type: application/json`:
+- **Arm address**: there is no preconfigured arm. The address comes only from the portal launch
+  (`armEndpoint`); the browser forwards decisions through `<prefix>/api/arm?armEndpoint=...`
+  and the game server sends them there. Only `http`/`https` addresses without user/password are accepted.
+- **Key**: `ARM_API_KEY` is the game key, the same for every arm; it must equal `api_key` in
+  `/etc/experiment/clients/goldminer.json` on the arms. It stays on the server and is sent as
+  `X-API-Key`; a key sent by the browser is ignored. Without it the relay answers 503 (decisions
+  stay queued in the browser and are retried) and the arm is not contacted.
+- **Errors**: the arm's status and reply (e.g. `{"detail":"Invalid API key"}`) are passed on to
+  the browser and logged by the server, without the key.
+- The game ID is `goldminer`. The backend must have network access to the arms. The relay is
+  supported in `server.mjs`/Vite dev/preview and Vercel functions and does not store bits.
+
+Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`,
+`X-API-Key` (added by the game server), and `Content-Type: application/json`:
 
 ```json
 {
@@ -207,7 +239,7 @@ also works over plain HTTP. It is only used in the local decision log. The
 
 `npm test`, `npm run lint`, `npm run build`.
 Manual arm health checks (no experimental bits sent):
-`GET <prefix>/api/arm?arm=alice&resource=health` or `arm=bob`.
+`GET <prefix>/api/arm?armEndpoint=<url-encoded arm address ending with /data>&resource=health`.
 Tests use mocked receivers and never send bits to production arms.
 
 ## PWA Notes

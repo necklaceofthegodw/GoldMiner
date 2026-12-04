@@ -2,106 +2,159 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createArmHandler } from "../api/arm.js";
 import { readChoiceHttpConfig, isChoiceHttpConfigured } from "../src/game/choiceHttpConfig.js";
-import { ARM_ENDPOINTS } from "../src/game/armEndpoints.js";
 
-test("portal body selects a server relay without exposing a key", () => {
-  const launch = {playerId:"p",armEndpoint:ARM_ENDPOINTS.bob};
-  const config = readChoiceHttpConfig({location:new URL("https://game.example/"),launch});
-  assert.equal(config.endpoint,`https://game.example/api/arm?armEndpoint=${encodeURIComponent(launch.armEndpoint)}`);
-  assert.equal(config.playerId,"p");
-  assert.equal(config.gameId,"goldminer");
-  assert.equal(config.apiKey,"");
-});
+// Test-only addresses; real arm addresses come from the portal launch.
+const ALICE = "http://arm-alice.test:8000/api/v1/data";
+const BOB = "http://arm-bob.test:8000/api/v1/data";
+const quietLog = { error() {}, warn() {} };
 
 function response() {
-  return { setHeader() {}, end(body) { this.body = body; } };
+  return { headers: {}, setHeader(name, value) { this.headers[name] = value; }, end(body) { this.body = body; } };
 }
+function upstream(status, text = "") {
+  return { status, text: async () => text };
+}
+function decision(armEndpoint, bit = 1) {
+  return {
+    url: `/api/arm?armEndpoint=${encodeURIComponent(armEndpoint)}`, method: "POST",
+    headers: { "x-game-id": "goldminer", "x-player-id": "portal-player" },
+    body: JSON.stringify({ bit, timestamp_generation: "2026-11-12T10:00:00.000Z", metadata: { sequence: "1" } }),
+  };
+}
+
+test("portal body selects a server relay without exposing a key", () => {
+  const launch = { playerId: "p", armEndpoint: BOB };
+  const config = readChoiceHttpConfig({ location: new URL("https://game.example/"), launch });
+  assert.equal(config.endpoint, `https://game.example/api/arm?armEndpoint=${encodeURIComponent(BOB)}`);
+  assert.equal(config.playerId, "p");
+  assert.equal(config.gameId, "goldminer");
+  assert.equal(config.apiKey, "");
+});
 
 test("relay launches need portal identity but no browser API key", (t) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
-  Object.defineProperty(globalThis, "location", {value: new URL("https://game.example/"), configurable: true});
+  Object.defineProperty(globalThis, "location", { value: new URL("https://game.example/"), configurable: true });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, "location", previous);
     else delete globalThis.location;
   });
-  const config = readChoiceHttpConfig({location: new URL("https://game.example/"), launch: {playerId:"participant",armEndpoint:ARM_ENDPOINTS.alice}});
+  const config = readChoiceHttpConfig({ location: new URL("https://game.example/"), launch: { playerId: "participant", armEndpoint: ALICE } });
   assert.equal(config.apiKey, "");
   assert.equal(isChoiceHttpConfigured(config), true);
-  assert.equal(isChoiceHttpConfigured({...config,playerId:""}), false);
-  assert.equal(isChoiceHttpConfigured({...config,endpoint:"https://other.example/api/arm?arm=alice"}), false);
+  assert.equal(isChoiceHttpConfigured({ ...config, playerId: "" }), false);
+  assert.equal(isChoiceHttpConfigured({ ...config, endpoint: "https://other.example/api/arm?arm=alice" }), false);
 });
 
-test("relay reads custom arm URL and includes an optional server key", async () => {
-  const req = {url:"/?arm=alice",method:"POST",headers:{"x-game-id":"goldminer","x-player-id":"p"},body:{bit:0}};
-  for (const arm of ["alice", "bob"]) {
-    const missing = response();
-    await createArmHandler(async (url, options) => {
-      assert.equal(url, ARM_ENDPOINTS[arm]);
-      assert.equal(Object.hasOwn(options.headers, "x-api-key"), false);
-      assert.equal(options.headers["x-player-id"], "p");
-      assert.equal(options.headers["x-game-id"], "goldminer");
-      assert.equal(JSON.parse(options.body).bit, 0);
-      return {status:204};
-    }, {} )({...req, url:`/?arm=${arm}`},missing);
-    assert.equal(missing.statusCode,204);
-  }
-  const res = response();
-  await createArmHandler(async (url, options) => {
-    assert.equal(url,"http://arm.internal:8001/api/v1/data");
-    assert.equal(options.headers["x-api-key"],"private-key");
-    return {status:204};
-  },{ARM_ALICE_URL:"http://arm.internal:8001/api/v1/data",ARM_ALICE_API_KEY:"private-key"})(req,res);
-  assert.equal(res.statusCode,204);
-});
-
-test("relay preserves JSON and experiment headers, forwards ACK/failure without retry", async () => {
-  const body = JSON.stringify({bit: 1, timestamp_generation: "2026-11-12T10:00:00.000Z", metadata: {sequence: "1"}});
-  for (const status of [204, 401, 429, 503]) {
+test("relay sends to whatever arm the portal gave, with the one server key", async () => {
+  for (const arm of [ALICE, BOB, "https://any-other-arm.example/api/v1/data"]) {
     let calls = 0;
     const handler = createArmHandler(async (url, options) => {
       calls++;
-      assert.equal(url, ARM_ENDPOINTS.bob);
-      assert.equal(options.body, body);
-      assert.equal(options.headers["x-player-id"], "portal-player");
+      assert.equal(url, arm);
+      assert.equal(options.headers["x-api-key"], "game-key");
       assert.equal(options.headers["x-game-id"], "goldminer");
-      assert.equal(options.headers["x-api-key"], "server-key");
-      return { status };
-    }, { ARM_BOB_API_KEY: "server-key" });
+      assert.equal(options.headers["x-player-id"], "portal-player");
+      assert.equal(JSON.parse(options.body).bit, 1);
+      return upstream(200, '{"status":"Used in experiment"}');
+    }, { ARM_API_KEY: "  game-key  " }, quietLog);
     const res = response();
-    await handler({url: "/api/arm?arm=bob", method: "POST", headers: {"x-game-id":"goldminer", "x-player-id":"portal-player", "x-api-key":"key"}, body}, res);
-    assert.equal(res.statusCode, status);
+    await handler(decision(arm), res);
+    assert.equal(res.statusCode, 200);
     assert.equal(calls, 1);
   }
 });
 
-test("health returns upstream status and ok; invalid targets/headers never contact arm", async () => {
-  const handler = createArmHandler(async (url) => {
-    assert.equal(url, ARM_ENDPOINTS.alice.replace(/\/data$/, "/health"));
-    return {status:200, text: async () => "ok"};
-  });
+test("a browser-supplied X-API-Key is never forwarded; only the server key is", async () => {
+  const handler = createArmHandler(async (_url, options) => {
+    assert.equal(options.headers["x-api-key"], "game-key");
+    return upstream(200);
+  }, { ARM_API_KEY: "game-key" }, quietLog);
+  const req = decision(ALICE);
+  req.headers["x-api-key"] = "from-browser";
   const res = response();
-  await handler({url:"/?arm=alice&resource=health",method:"GET"}, res);
+  await handler(req, res);
+  assert.equal(res.statusCode, 200);
+});
+
+test("missing ARM_API_KEY: 503 (browser retries) and the arm is not contacted", async () => {
+  const errors = [];
+  for (const env of [{}, { ARM_API_KEY: "   " }]) {
+    const handler = createArmHandler(() => assert.fail("No upstream call expected"), env, { error: (m) => errors.push(m), warn() {} });
+    const res = response();
+    await handler(decision(ALICE), res);
+    assert.equal(res.statusCode, 503);
+    assert.match(res.body, /ARM_API_KEY/);
+  }
+  assert.equal(errors.length, 2);
+});
+
+test("arm status and its error detail are passed on and logged, without retry", async () => {
+  for (const [status, detail] of [[401, '{"detail":"Invalid API key"}'], [429, '{"detail":"full"}'], [503, ""]]) {
+    let calls = 0;
+    const warnings = [];
+    const handler = createArmHandler(async () => { calls++; return upstream(status, detail); },
+      { ARM_API_KEY: "game-key" }, { error() {}, warn: (m) => warnings.push(m) });
+    const res = response();
+    await handler(decision(BOB), res);
+    assert.equal(res.statusCode, status);
+    assert.equal(res.body, detail || undefined);
+    assert.equal(calls, 1);
+    assert.equal(warnings.length, 1);
+    assert.ok(!warnings[0].includes("game-key"), "the key must never be logged");
+  }
+});
+
+test("health uses the portal arm address and needs no key", async () => {
+  const handler = createArmHandler(async (url, options) => {
+    assert.equal(url, ALICE.replace(/\/data$/, "/health"));
+    assert.equal(Object.hasOwn(options.headers, "x-api-key"), false);
+    return upstream(200, "ok");
+  }, {}, quietLog);
+  const res = response();
+  await handler({ url: `/?armEndpoint=${encodeURIComponent(ALICE)}&resource=health`, method: "GET" }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.body, "ok");
-  const noFetch = createArmHandler(() => assert.fail("No upstream call expected"), { ARM_ALICE_API_KEY: "server-key" });
-  for (const [url,method,expected] of [["/?arm=https://evil.example", "POST",400], ["/?arm=alice","GET",405], ["/?arm=alice","POST",400]]) {
+});
+
+test("invalid targets, methods, headers and bodies never contact the arm", async () => {
+  const noFetch = createArmHandler(() => assert.fail("No upstream call expected"), { ARM_API_KEY: "game-key" }, quietLog);
+  const enc = encodeURIComponent;
+  const cases = [
+    ["/?arm=alice", "POST", {}, undefined, 400],
+    [`/?armEndpoint=${enc("ftp://arm.test/data")}`, "POST", {}, undefined, 400],
+    [`/?armEndpoint=${enc("http://user:pw@arm.test/data")}`, "POST", {}, undefined, 400],
+    [`/?armEndpoint=${enc("not a url")}`, "POST", {}, undefined, 400],
+    [`/?armEndpoint=${enc(ALICE)}`, "GET", {}, undefined, 405],
+    [`/?armEndpoint=${enc(ALICE)}`, "POST", {}, '{"bit":1}', 400],
+    [`/?armEndpoint=${enc(ALICE)}`, "POST", { "x-game-id": "goldminer", "x-player-id": "p" }, '{"bit":2}', 400],
+    [`/?armEndpoint=${enc(ALICE)}`, "POST", { "x-game-id": "goldminer", "x-player-id": "p" }, "{bad", 400],
+    [`/?armEndpoint=${enc("http://arm.test/other")}&resource=health`, "GET", {}, undefined, 400],
+  ];
+  for (const [url, method, headers, body, expected] of cases) {
     const res = response();
-    await noFetch({url,method,headers:{}},res);
-    assert.equal(res.statusCode,expected);
+    await noFetch({ url, method, headers, body }, res);
+    assert.equal(res.statusCode, expected, `${method} ${url}`);
   }
+});
+
+test("network failure answers 502 so the browser retries", async () => {
+  const handler = createArmHandler(async () => { throw new Error("ECONNREFUSED"); }, { ARM_API_KEY: "game-key" }, quietLog);
+  const res = response();
+  await handler(decision(ALICE), res);
+  assert.equal(res.statusCode, 502);
 });
 
 test("relay endpoint and check follow the app base path", (t) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   const location = new URL("https://host.example/game/goldminer/");
-  Object.defineProperty(globalThis, "location", {value: location, configurable: true});
+  Object.defineProperty(globalThis, "location", { value: location, configurable: true });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, "location", previous);
     else delete globalThis.location;
   });
   const base = "/game/goldminer/";
-  const config = readChoiceHttpConfig({location, base, launch: {playerId:"p",armEndpoint:ARM_ENDPOINTS.alice}});
-  assert.equal(config.endpoint, `https://host.example/game/goldminer/api/arm?armEndpoint=${encodeURIComponent(ARM_ENDPOINTS.alice)}`);
+  const config = readChoiceHttpConfig({ location, base, launch: { playerId: "p", armEndpoint: ALICE } });
+  assert.equal(config.endpoint, `https://host.example/game/goldminer/api/arm?armEndpoint=${encodeURIComponent(ALICE)}`);
   assert.equal(isChoiceHttpConfigured(config, base), true);
   assert.equal(isChoiceHttpConfigured(config, "/"), false);
 });

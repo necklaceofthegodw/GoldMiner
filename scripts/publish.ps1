@@ -96,9 +96,9 @@ Write-Step "Copying app files"
 $Items = @(
   "dist",
   "api",
-  "src\game\armEndpoints.js",
   "src\game\portalLaunch.js",
   "vite.config.js",
+  "server.mjs",
   "package.json",
   "package-lock.json",
   "start.bat",
@@ -146,4 +146,4 @@ Write-Host "Done: $PublishFull ($SizeMb MB, Node.js $NodeVersion)" -ForegroundCo
 $BasePath = (Get-Content (Join-Path $Publish "dist\.base-path") -Raw).Trim()
 Write-Host "Built for URL prefix (BASE_PATH): $BasePath  ->  http://localhost:4173$BasePath"
 Write-Host "Copy the whole '$OutDir' folder to the target computer and run start.bat."
-Write-Host "The .env file is not copied - if needed, create it from .env.example."
+Write-Host "The .env file is not copied - create it from .env.example and set ARM_API_KEY."
