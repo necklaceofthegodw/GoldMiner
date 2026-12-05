@@ -104,7 +104,8 @@ $Items = @(
   "start.bat",
   "portal_launch_test.html",
   "README.md",
-  ".env.example"
+  ".env.example",
+  ".env"
 )
 foreach ($Item in $Items) {
   $Source = Join-Path $Root $Item
