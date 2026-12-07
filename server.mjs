@@ -1,22 +1,29 @@
-// Gold Miner server launcher - one entry point for start.bat, systemd and other programs (e.g. C#).
+// Gold Miner server launcher - one entry point for start.bat, start.sh, systemd and other programs (e.g. C#).
 //
 //   node server.mjs [--port 4173] [--host [address]] [--build]
 //
 //   --port <n>      port to listen on (default 4173; fails if it is taken)
 //   --host [addr]   address to listen on; without a value: all interfaces (LAN access).
 //                   Default: localhost. Behind a reverse proxy on Linux use --host 127.0.0.1.
-//   --build         rebuild the app before starting
+//   --build         rebuild the app before starting (development repository only - needs Vite)
+//
+// Runs on plain Node.js (20+) on Windows and Linux: it serves the ready build from dist/ and the
+// /api routes. Vite is NOT needed and nothing is built in the published package.
+// When BASE_PATH (.env) differs from the prefix the build was made for, the prefix is adapted
+// at startup without a rebuild.
 //
 // Works from any working directory: .env, dist and logs are always taken from this file's folder.
-// The app is built automatically when dist is missing or was built for another BASE_PATH.
 // No prompts and no pauses, so it can run without a console. Exit code 0 = stopped normally.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createGoldMinerServer, loadEnv } from "./api/_productionServer.js";
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MODE = "production";
+const MIN_NODE_MAJOR = 20;
 
 function fail(message) {
   console.error(`[ERROR] ${message}`);
@@ -44,47 +51,67 @@ function parseArgs(argv) {
   return options;
 }
 
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+if (nodeMajor < MIN_NODE_MAJOR) fail(`Node.js ${MIN_NODE_MAJOR}+ is required (found ${process.versions.node}).`);
+
 const options = parseArgs(process.argv.slice(2));
 process.chdir(APP_DIR);
 
-let vite;
-try {
-  vite = await import("vite");
-} catch {
-  fail(`Vite is not installed in ${APP_DIR}. Run "npm ci" there (Windows offline package: prepare it with publish.bat).`);
-}
-const { normalizeBasePath } = await import("./api/_basePath.js");
-
-// Same rule as vite.config.js: real environment variables win over .env.
-const env = { ...vite.loadEnv(MODE, APP_DIR, ""), ...process.env };
-const base = normalizeBasePath(env.BASE_PATH);
-const markerPath = path.join(APP_DIR, "dist", ".base-path");
-const builtBase = existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : null;
-const indexExists = existsSync(path.join(APP_DIR, "dist", "index.html"));
-
-if (options.build || !indexExists || builtBase !== base) {
-  const reason = options.build ? "--build" : !indexExists ? "no build found" : `build made for "${builtBase ?? "unknown"}", BASE_PATH is "${base}"`;
-  console.log(`Building the app (${reason})...`);
+// Only in the development repository (Vite installed): build on request or when dist is missing.
+// The published package never builds - it ships a ready dist/.
+if (options.build || !existsSync(path.join(APP_DIR, "dist", "index.html"))) {
+  let vite = null;
   try {
-    await vite.build({ root: APP_DIR, mode: MODE, logLevel: "warn" });
-  } catch (error) {
-    fail(`Build failed: ${error?.message ?? error}`);
+    vite = await import("vite");
+  } catch { /* published package: no Vite */ }
+  if (vite) {
+    console.log(`Building the app (${options.build ? "--build" : "no build found"})...`);
+    try {
+      await vite.build({ root: APP_DIR, mode: MODE, logLevel: "warn" });
+    } catch (error) {
+      fail(`Build failed: ${error?.message ?? error}`);
+    }
+  } else if (options.build) {
+    fail("--build works only in the development repository (Vite is not installed here). Build with publish.bat and copy the new package.");
   }
 }
 
-let server;
+// Same rule as before: real environment variables win over .env.
+const env = loadEnv(APP_DIR, MODE);
+let server, base, rewriteFrom;
 try {
-  server = await vite.preview({
-    root: APP_DIR,
-    mode: MODE,
-    preview: { port: options.port, strictPort: true, host: options.host, open: false },
-  });
+  ({ server, base, rewriteFrom } = await createGoldMinerServer({ appDir: APP_DIR, env }));
 } catch (error) {
   fail(`Server did not start: ${error?.message ?? error}`);
 }
+if (rewriteFrom) {
+  console.log(`  Build made for "${rewriteFrom}" - served under "${base}" (prefix adapted at startup, no rebuild).`);
+}
 
-server.printUrls();
-console.log(`Gold Miner ready (app folder: ${APP_DIR}).`);
+const listenHost = options.host === true ? undefined : options.host ?? "localhost";
+server.on("error", (error) => {
+  fail(error?.code === "EADDRINUSE"
+    ? `Port ${options.port} is already in use. Use another one: --port <n>`
+    : `Server did not start: ${error?.message ?? error}`);
+});
+server.listen(options.port, listenHost, () => {
+  const urls = [];
+  if (options.host === true) {
+    urls.push(["Local", `http://localhost:${options.port}${base}`]);
+    for (const addresses of Object.values(os.networkInterfaces())) {
+      for (const address of addresses ?? []) {
+        if (address.family === "IPv4" || address.family === 4) {
+          if (!address.internal) urls.push(["Network", `http://${address.address}:${options.port}${base}`]);
+        }
+      }
+    }
+  } else {
+    const host = listenHost.includes(":") ? `[${listenHost}]` : listenHost;
+    urls.push([listenHost === "localhost" || listenHost.startsWith("127.") ? "Local" : "Network", `http://${host}:${options.port}${base}`]);
+  }
+  for (const [label, url] of urls) console.log(`  ->  ${label}:   ${url}`);
+  console.log(`Gold Miner ready (app folder: ${APP_DIR}, Node.js ${process.versions.node}).`);
+});
 
 let stopping = false;
 async function stop(signal) {
@@ -93,7 +120,8 @@ async function stop(signal) {
   console.log(`Stopping Gold Miner (${signal})...`);
   const timer = setTimeout(() => process.exit(0), 3000);
   timer.unref();
-  try { await server.close(); } finally { process.exit(0); }
+  server.close(() => process.exit(0));
+  server.closeAllConnections?.();
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
   try { process.on(signal, () => void stop(signal)); } catch { /* signal not supported on this OS */ }

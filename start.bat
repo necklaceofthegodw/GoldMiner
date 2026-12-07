@@ -9,11 +9,12 @@ if exist "%~dp0node\node.exe" set "PATH=%~dp0node;%PATH%"
 where node >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] Node.js not found. The "node" folder is missing - prepare the package with publish.bat
-  echo         or install Node.js 22.12+ ^(LTS recommended^).
+  echo         or install Node.js 20+ ^(LTS recommended^).
   goto :fail
 )
 
-rem All arguments are passed on, e.g.:  start.bat --port 4180   start.bat --host   start.bat --build
+rem All arguments are passed on, e.g.:  start.bat --port 4180   start.bat --host
+rem The package contains a ready build (dist) - nothing is built here and Vite is not needed.
 rem The key for the arms (ARM_API_KEY) is read from .env in this folder or from the environment.
 echo To stop the server, close this window or press Ctrl+C.
 node "%~dp0server.mjs" %*

@@ -10,6 +10,7 @@ Gold Miner is a React 19 + Vite canvas game packaged as a Progressive Web App an
 - Vite
 - Manual PWA setup (manifest + service worker)
 - Vercel SPA rewrite config
+- Production server on plain Node.js (`server.mjs`), no Vite on the target
 
 ## Gameplay
 
@@ -42,45 +43,60 @@ npm run dev
 
 ```bash
 npm run build
-node server.mjs            # or: npm run preview
+npm start                  # = node server.mjs (plain Node.js, no Vite); or: npm run preview
 ```
 
-## Offline Deployment (Windows laptops without internet)
+## Deployment (Windows and Linux, also offline)
 
-The game runs fully offline from `vite preview`: all assets are bundled locally and
-the local API routes (`<prefix>/api/launch`, `<prefix>/api/arm`, `<prefix>/api/decision-log`) are served by
-the preview server. Decisions are sent once, without buffering or retries: a decision sent to an
-unreachable arm is lost (an error is logged in the browser console).
+The published package contains **only the built game** (`dist/`) and a small server on plain
+Node.js (`server.mjs`). The target computer does not get the repository, does not build anything
+and does not need Vite or any build tools. The same package runs on Windows and on Linux.
+All assets are bundled locally, so it also works without internet. Decisions are sent once,
+without buffering or retries: a decision sent to an unreachable arm is lost (an error is
+logged in the browser console).
 
-### 1. Prepare (on a machine with internet)
+### 1. Prepare the package (on the development machine, with internet)
 
 - Install Node.js (20.19+ or 22.12+, required by Vite 8) on the preparing machine.
 - Double-click **`publish.bat`** (or run `scripts\publish.ps1`). It:
-  - builds the app (`npm run build`),
-  - downloads the portable Node.js 26 zip (`win-x64`) from nodejs.org, verifies its
-    SHA256 and caches it in `.cache/node/`,
-  - creates `publish/` with `dist/`, the API files needed by `vite preview`,
-    `server.mjs`, `start.bat`, `portal_launch_test.html`, `.env.example`, the portable Node.js in
-    `publish/node/` and all modules installed by `npm ci` with that Node.js.
-  Existing `publish/logs/` are kept. Options: `-NodeMajor 26 -Arch win-x64 -OutDir publish`.
-- `.env` is **not** copied. Create `publish/.env` from `.env.example` on the target and set
+  - builds the app here (`npm run build`),
+  - creates `publish/` with only the runtime files: `dist/`, `server.mjs`, the server files from
+    `api/` (`_productionServer.js`, `_routes.js`, `_basePath.js`, `arm.js`, `launch.js`,
+    `miner-nick.js`, `_miner-counter.js`), `src/game/portalLaunch.js`, `start.bat`, `start.sh`,
+    `portal_launch_test.html`, `README.md`, `.env.example` and a minimal `package.json`,
+  - installs only the runtime module `@vercel/blob` (pure JavaScript, works on every system) -
+    no Vite, React tooling or ESLint,
+  - for `-Target all` (default) or `win`: downloads the portable Node.js 26 zip (`win-x64`) from
+    nodejs.org, verifies its SHA256, caches it in `.cache/node/` and puts it in `publish/node/`,
+  - starts the packaged server once (smoke test) and creates **`GoldMiner-publish-<Target>.zip`**
+    (a `GoldMiner` folder, without `.env` and `logs`).
+  Existing `publish/logs/` and `publish/.env` are kept.
+  Options: `-Target all|win|linux -NodeMajor 26 -Arch win-x64 -OutDir publish -NoZip`.
+  `-Target linux` leaves out the portable Node.js (much smaller package; the target needs
+  Node.js 20+, e.g. a Linux server).
+- `.env` is **not** in the package. Create `.env` from `.env.example` on the target and set
   `ARM_API_KEY` - without it no decision reaches the arm (the server logs a warning at start).
-- Copy the **whole `publish` folder** to each laptop. Nothing has to be installed there.
+- Copy the `publish` folder or unpack the zip on the target computer.
 
-### 2. Run (on the offline laptop)
+### 2. Run (on the target computer)
 
-Double-click **`start.bat`** in the copied folder. It uses the bundled `node\node.exe`
-(falling back to a system Node.js) and runs `server.mjs`, which builds `dist` if it is missing
-or was built for another `BASE_PATH`, and starts the server at `http://localhost:4173/game/goldminer/`
-(it does not open a browser). Close the window or press Ctrl+C to stop it.
-Decision CSV logs are written to the `logs/` folder next to `start.bat`.
+- **Windows:** double-click **`start.bat`**. It uses the bundled `node\node.exe` (falling back to
+  a system Node.js 20+).
+- **Linux:** `sh start.sh` (system Node.js 20+), or run `node server.mjs` directly (systemd below).
 
-Arguments are passed on: `start.bat --port 4180`, `start.bat --build` (force a rebuild).
+The server starts at `http://localhost:4173/game/goldminer/` (it does not open a browser).
+Close the window or press Ctrl+C to stop it. Decision CSV logs are written to the `logs/`
+folder next to `server.mjs`.
+
+Arguments are passed on: `start.bat --port 4180`, `sh start.sh --host`.
 To let another computer in the local network connect, run `start.bat --host`, open
 `http://<server-IP>:4173/game/goldminer/` on the other computer, and allow Node.js in
 Windows Firewall (private network) when prompted.
 
-### Running the server (start.bat, systemd, another program)
+`BASE_PATH` can be changed in `.env` on the target without a rebuild: the server adapts the
+prefix of the build at startup (it prints `Build made for "..." - served under "..."`).
+
+### Running the server (start.bat, start.sh, systemd, another program)
 
 `server.mjs` is the single entry point:
 
@@ -88,15 +104,20 @@ Windows Firewall (private network) when prompted.
 node server.mjs [--port 4173] [--host [address]] [--build]
 ```
 
+- It needs only Node.js 20+ and the files of the package; it serves `dist/` and the `/api` routes
+  itself (`api/_productionServer.js` + `api/_routes.js`). Vite is not used.
 - It works from any working directory: `.env`, `dist` and `logs` are always taken from the
-  folder of `server.mjs`. Real environment variables take precedence over `.env`.
+  folder of `server.mjs`. Real environment variables take precedence over `.env`
+  (`.env`, `.env.local`, `.env.production`, `.env.production.local`, as in Vite).
+- `--build` (and building when `dist` is missing) works only in the development repository,
+  where Vite is installed. In the package a missing `dist` is an error.
 - It never waits for a key press and logs to stdout/stderr. Exit code 0 = normal stop,
-  1 = error (missing Vite, failed build, port taken). SIGINT/SIGTERM stop it cleanly.
+  1 = error (missing build, port taken, Node.js older than 20). SIGINT/SIGTERM stop it cleanly.
 - From another program (e.g. the C# portal) start `node\node.exe` (or `node`) with arguments
   `server.mjs --port 4173` and the game folder as the working directory. Do not use `npm`
   or `start.bat` for that - they add an extra process. If `start.bat` must be used, set
   `GOLDMINER_NO_PAUSE=1` so it does not wait for a key after an error.
-- Linux / systemd (example; `npm ci` must install dev dependencies, as Vite is one of them):
+- Linux / systemd (example; copy the package - no `npm ci` and no build on the server):
 
   ```ini
   [Service]
@@ -108,6 +129,8 @@ node server.mjs [--port 4173] [--host [address]] [--build]
   ```
 
   Use `--host 127.0.0.1` behind Apache: the default `localhost` may bind to IPv6 (`::1`) only.
+  Update: stop the service, replace the app folder with the new package (keep `.env` and
+  `logs/`), start the service.
 
 ### 3. Test a portal launch
 
@@ -134,8 +157,10 @@ BASE_PATH=/game/goldminer   # "/" = no prefix (old behaviour)
 BASE_PATH_STRIPPED=false    # true = the proxy removes the prefix before forwarding
 ```
 
-- `BASE_PATH` is baked into the build. After changing it, delete `dist` (start.bat rebuilds it)
-  or run `npm run build`. `vite preview` refuses to start with a build made for another prefix.
+- `BASE_PATH` is baked into the build, but `server.mjs` adapts a build to another prefix at
+  startup, so changing it in `.env` needs only a restart. (Exception: a build made for `/` cannot
+  be moved under a prefix - build it again.) `vite preview` (development) still refuses to start
+  with a build made for another prefix; there run `npm run build` again.
 - `BASE_PATH_STRIPPED` only affects the server; change it and restart, no rebuild needed.
   Browsers always see prefixed URLs, so the build is the same for both proxy modes.
 
@@ -206,7 +231,7 @@ server after edits; on Vercel set these variables in project settings and deploy
 - **Errors**: the arm's status and reply (e.g. `{"detail":"Invalid API key"}`) are passed on to
   the browser and logged by the server, without the key.
 - The game ID is `goldminer`. The backend must have network access to the arms. The relay is
-  supported in `server.mjs`/Vite dev/preview and Vercel functions and does not store bits.
+  supported in `server.mjs` (plain Node.js), Vite dev/preview and Vercel functions and does not store bits.
 
 Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`,
 `X-API-Key` (added by the game server), and `Content-Type: application/json`:
