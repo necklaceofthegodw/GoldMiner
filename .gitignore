@@ -26,3 +26,4 @@ publish
 *.njsproj
 *.sln
 *.sw?
+*.zip
