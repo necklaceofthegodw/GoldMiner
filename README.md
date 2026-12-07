@@ -49,8 +49,8 @@ node server.mjs            # or: npm run preview
 
 The game runs fully offline from `vite preview`: all assets are bundled locally and
 the local API routes (`<prefix>/api/launch`, `<prefix>/api/arm`, `<prefix>/api/decision-log`) are served by
-the preview server. Decisions sent to an unreachable arm stay queued in the browser's
-localStorage outbox and are retried.
+the preview server. Decisions are sent once, without buffering or retries: a decision sent to an
+unreachable arm is lost (an error is logged in the browser console).
 
 ### 1. Prepare (on a machine with internet)
 
@@ -183,7 +183,7 @@ navigates to `returnEndpoint`; no results POST is sent to the portal.
 Opening an expired slot immediately returns to the portal. Checks also run in
 input handlers and the game loop to prevent play after a background tab resumes.
 Timing uses the participant computer's clock; clocks must be synchronized.
-Pending bits generated before the cutoff may still be delivered/retried afterward.
+Bits generated before the cutoff are sent immediately; there are no retries afterward.
 Without a portal launch, standalone play keeps its five-second automatic start.
 
 ### Backend `.env`
@@ -201,8 +201,8 @@ server after edits; on Vercel set these variables in project settings and deploy
   and the game server sends them there. Only `http`/`https` addresses without user/password are accepted.
 - **Key**: `ARM_API_KEY` is the game key, the same for every arm; it must equal `api_key` in
   `/etc/experiment/clients/goldminer.json` on the arms. It stays on the server and is sent as
-  `X-API-Key`; a key sent by the browser is ignored. Without it the relay answers 503 (decisions
-  stay queued in the browser and are retried) and the arm is not contacted.
+  `X-API-Key`; a key sent by the browser is ignored. Without it the relay answers 503 (the decision
+  is lost, not resent) and the arm is not contacted.
 - **Errors**: the arm's status and reply (e.g. `{"detail":"Invalid API key"}`) are passed on to
   the browser and logged by the server, without the key.
 - The game ID is `goldminer`. The backend must have network access to the arms. The relay is
@@ -217,16 +217,19 @@ Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`,
   "timestamp_generation": "2026-11-13T12:00:15.123Z",
   "metadata": {
     "session_id": "37b948a6-607f-4260-8333-46577275e847",
-    "sequence": "1",
     "game_time": 15.1
   }
 }
 ```
 
-Every HTTP 2xx acknowledges receipt. The durable localStorage outbox sends one
-request at a time; timeouts, network errors, 408, 429 and 5xx retry with backoff.
-Retries can duplicate deliveries if an ACK was lost; receivers should deduplicate
-by session_id + sequence. Nicknames are local log metadata, not portal player IDs.
+Every HTTP 2xx acknowledges receipt. Each decision is sent immediately as its own
+request ("fire and forget"); requests run in parallel, with a 5-second timeout.
+Nothing is buffered, persisted or retried: on a timeout, network error or non-2xx
+status the bit is lost and an error is logged in the console. Order is not
+guaranteed and not tracked: there is no sequence number, parallel requests may arrive
+in any order. Leftover
+records of the old localStorage outbox (`goldminer:choice-http:outbox:v1:*`) are
+deleted when the game starts. Nicknames are local log metadata, not portal player IDs.
 
 ### Nicknames
 

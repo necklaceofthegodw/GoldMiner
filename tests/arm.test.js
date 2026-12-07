@@ -18,7 +18,7 @@ function decision(armEndpoint, bit = 1) {
   return {
     url: `/api/arm?armEndpoint=${encodeURIComponent(armEndpoint)}`, method: "POST",
     headers: { "x-game-id": "goldminer", "x-player-id": "portal-player" },
-    body: JSON.stringify({ bit, timestamp_generation: "2026-11-12T10:00:00.000Z", metadata: { sequence: "1" } }),
+    body: JSON.stringify({ bit, timestamp_generation: "2026-11-12T10:00:00.000Z", metadata: { game_time: 1 } }),
   };
 }
 
@@ -76,7 +76,7 @@ test("a browser-supplied X-API-Key is never forwarded; only the server key is", 
   assert.equal(res.statusCode, 200);
 });
 
-test("missing ARM_API_KEY: 503 (browser retries) and the arm is not contacted", async () => {
+test("missing ARM_API_KEY: 503 and the arm is not contacted", async () => {
   const errors = [];
   for (const env of [{}, { ARM_API_KEY: "   " }]) {
     const handler = createArmHandler(() => assert.fail("No upstream call expected"), env, { error: (m) => errors.push(m), warn() {} });
@@ -137,7 +137,7 @@ test("invalid targets, methods, headers and bodies never contact the arm", async
   }
 });
 
-test("network failure answers 502 so the browser retries", async () => {
+test("network failure answers 502", async () => {
   const handler = createArmHandler(async () => { throw new Error("ECONNREFUSED"); }, { ARM_API_KEY: "game-key" }, quietLog);
   const res = response();
   await handler(decision(ALICE), res);

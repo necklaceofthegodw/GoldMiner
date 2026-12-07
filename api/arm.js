@@ -63,7 +63,7 @@ export function createArmHandler(fetchImpl = globalThis.fetch, env = process.env
     } else {
       const apiKey = String(env.ARM_API_KEY ?? "").trim();
       if (!apiKey) {
-        // 503: the browser keeps the decision and retries, so it is delivered once the key is set.
+        // 503: the decision is not sent (the browser does not resend it).
         log.error("[arm] ARM_API_KEY is not set on the game server - decision not sent.");
         send(res, 503, "ARM_API_KEY is not configured on the game server");
         return;
@@ -100,7 +100,7 @@ export function createArmHandler(fetchImpl = globalThis.fetch, env = process.env
         method: req.method, headers, ...(health ? {} : { body }),
         redirect: "error", signal: AbortSignal.timeout(4000),
       });
-      // No retries here: the browser client owns retries and decision order.
+      // No retries anywhere: each decision is sent once.
       const detail = typeof upstream.text === "function" ? (await upstream.text()).slice(0, MAX_DETAIL_CHARS) : "";
       if (!health && (upstream.status < 200 || upstream.status >= 300)) {
         log.warn(`[arm] ${target.origin} answered HTTP ${upstream.status}: ${detail || "(no details)"}`);

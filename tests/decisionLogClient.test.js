@@ -37,14 +37,12 @@ test("game event bridge sends each bit immediately, keeping portal ID separate f
     { elapsedMs: 2501, decision: 1, timestampGeneration },
     { elapsedMs: 5000, decision: 0, timestampGeneration },
   ]);
-  assert.equal(requests.length, 1); // Starts before any level-end/finalization call.
-  for (let index = 0; index < 8; index += 1) await Promise.resolve();
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 2); // Both bits sent at once, without waiting for responses.
   assert.ok(requests.every((request) => request.url === "https://arm.example/exact/path/"));
   assert.ok(requests.every((request) => request.options.headers["X-Player-ID"] === "portal-participant"));
   const payloads = requests.map((request) => JSON.parse(request.options.body));
   assert.deepEqual(payloads.map((payload) => payload.bit), [1, 0]);
-  assert.deepEqual(payloads.map((payload) => payload.metadata.sequence), ["1", "2"]);
+  assert.ok(payloads.every((payload) => !("sequence" in payload.metadata)));
   assert.equal(payloads[0].metadata.game_time, 2.501);
   assert.equal(payloads[0].timestamp_generation, timestampGeneration);
   const saved = JSON.parse(values.get("goldminer:decision-detail:v1"));
@@ -52,6 +50,6 @@ test("game event bridge sends each bit immediately, keeping portal ID separate f
   assert.equal(saved[0].nick, "Nickname different from portal ID");
   assert.equal(saved[0].sessionId, payloads[0].metadata.session_id);
   assert.equal(saved[0].loggedAt, timestampGeneration);
-  assert.equal(values.size, 1); // ACK removed HTTP outbox entries, local detail remains.
+  assert.equal(values.size, 1); // No HTTP outbox; only the local decision log is stored.
   assert.ok([...values.values()].every((value) => !value.includes("test-only-secret")));
 });

@@ -21,7 +21,6 @@ class MemoryStorage {
 }
 
 async function settle() {
-  // Drain asynchronous request completions and the next request in the queue.
   for (let index = 0; index < 8; index += 1) await Promise.resolve();
 }
 
@@ -42,7 +41,7 @@ function fixture(t, { storage = new MemoryStorage(), response = async () => ({ s
     clearTimer: (id) => timers.delete(id),
     reportError: (message) => errors.push(message),
     fetchImpl: (endpoint, options) => {
-      calls.push({ endpoint, options, persisted: [...storage.values.values()] });
+      calls.push({ endpoint, options });
       return response(endpoint, options, calls.length);
     },
   });
@@ -51,25 +50,20 @@ function fixture(t, { storage = new MemoryStorage(), response = async () => ({ s
     client, storage, calls, errors, timers,
     async advance(milliseconds) {
       time += milliseconds;
-      const due = [...timers.entries()].filter(([, timer]) => timer.at <= time);
-      for (const [id, timer] of due) {
-        if (!timers.delete(id)) continue;
-        timer.callback();
+      for (const [id, timer] of [...timers.entries()].filter(([, timer]) => timer.at <= time)) {
+        if (timers.delete(id)) timer.callback();
       }
       await settle();
     },
   };
 }
 
-test("each decision starts a separate POST immediately, with the exact Batyskaf contract", async (t) => {
-  let finishFirst;
-  const f = fixture(t, { response: (_url, _options, count) => count === 1
-    ? new Promise((resolve) => { finishFirst = resolve; }) : Promise.resolve({ status: 204 }) });
+test("each decision is POSTed immediately and in parallel, with the exact Batyskaf contract", async (t) => {
+  const f = fixture(t, { response: () => new Promise(() => {}) }); // Responses never arrive.
   f.client.startSession(session);
   f.client.enqueue(choice);
-  assert.equal(f.calls.length, 1); // No level transition, batching or debounce.
   f.client.enqueue({ ...choice, decision: 0, elapsedMs: 44001 });
-  assert.equal(f.calls.length, 1); // Batyskaf's single request slot.
+  assert.equal(f.calls.length, 2); // No waiting for the previous response.
   const request = f.calls[0];
   assert.equal(request.endpoint, config.endpoint);
   assert.equal(request.options.method, "POST");
@@ -79,70 +73,45 @@ test("each decision starts a separate POST immediately, with the exact Batyskaf 
   });
   assert.deepEqual(JSON.parse(request.options.body), {
     bit: 1, timestamp_generation: generatedAt,
-    metadata: { session_id: session, sequence: "1", game_time: 42.5 },
+    metadata: { session_id: session, game_time: 42.5 },
   });
-  assert.ok(request.persisted.length);
-  assert.ok(request.persisted.every((row) => !row.includes(config.apiKey)));
-  finishFirst({ status: 204 });
-  await settle();
-  assert.equal(f.calls.length, 2);
   const second = JSON.parse(f.calls[1].options.body);
   assert.equal(second.bit, 0);
-  assert.equal(second.metadata.sequence, "2");
+  assert.equal("sequence" in second.metadata, false); // Order does not matter.
   assert.equal(second.metadata.game_time, 44.001);
-  assert.equal(f.storage.length, 0);
+  assert.equal(f.storage.length, 0); // Nothing is written to localStorage.
 });
 
-test("all HTTP 2xx responses acknowledge receipt without an ACK JSON body", async (t) => {
+test("2xx responses are accepted silently", async (t) => {
   for (const status of [200, 201, 202, 204, 299]) {
     const f = fixture(t, { response: async () => ({ status }) });
     f.client.startSession();
     f.client.enqueue(choice);
     await settle();
-    assert.equal(f.client.pending.size, 0);
+    assert.equal(f.errors.length, 0);
+  }
+});
+
+test("network errors and any non-2xx status are reported once and never resent", async (t) => {
+  for (const result of [new Error("offline"), 400, 401, 408, 429, 500, 502, 503]) {
+    const f = fixture(t, { response: async () => {
+      if (result instanceof Error) throw result;
+      return { status: result };
+    } });
+    f.client.startSession(session);
+    f.client.enqueue(choice);
+    await settle();
+    assert.equal(f.errors.length, 1);
+    await f.advance(60000);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.timers.size, 0);
     assert.equal(f.storage.length, 0);
   }
 });
 
-test("network errors, 408, 429 and 5xx retry with unchanged payload and capped backoff", async (t) => {
-  const responses = [new Error("offline"), 408, 429, 503, 500, 503, 204];
-  const f = fixture(t, { response: async (_url, _options, count) => {
-    const result = responses[count - 1];
-    if (result instanceof Error) throw result;
-    return { status: result };
-  } });
-  f.client.startSession(session);
-  f.client.enqueue(choice);
-  await settle();
-  for (const delay of [500, 1000, 2000, 4000, 8000, 10000]) {
-    const before = f.calls.length;
-    assert.equal(f.storage.length, 1);
-    await f.advance(delay - 1);
-    assert.equal(f.calls.length, before);
-    await f.advance(1);
-    assert.equal(f.calls.length, before + 1);
-  }
-  assert.ok(f.calls.every((call) => call.options.body === f.calls[0].options.body));
-  assert.equal(f.storage.length, 0);
-});
-
-test("configuration errors retain a blocked decision without endless retries", async (t) => {
-  for (const status of [400, 401, 403, 404, 409, 422]) {
-    const f = fixture(t, { response: async () => ({ status }) });
-    f.client.startSession(session);
-    f.client.enqueue(choice);
-    await settle();
-    await f.advance(60000);
-    assert.equal(f.calls.length, 1);
-    assert.equal(f.storage.length, 1);
-    assert.equal([...f.client.pending.values()][0].blocked, true);
-    assert.ok(f.errors.every((message) => !message.includes(config.apiKey)));
-  }
-});
-
-test("timeout aborts the request after 5 seconds and retains it for retry", async (t) => {
+test("timeout aborts the request after 5 seconds without resending", async (t) => {
   const f = fixture(t, { response: (_url, options) => new Promise((_resolve, reject) => {
-    options.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true });
+    options.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
   }) });
   f.client.startSession(session);
   f.client.enqueue(choice);
@@ -150,92 +119,41 @@ test("timeout aborts the request after 5 seconds and retains it for retry", asyn
   assert.equal(f.calls[0].options.signal.aborted, false);
   await f.advance(1);
   assert.equal(f.calls[0].options.signal.aborted, true);
-  assert.equal(f.storage.length, 1);
-  await f.advance(500);
-  assert.equal(f.calls.length, 2);
-  assert.equal(f.calls[1].options.body, f.calls[0].options.body);
+  assert.match(f.errors[0], /timeout/);
+  await f.advance(60000);
+  assert.equal(f.calls.length, 1);
 });
 
-test("restart recovers original bytes only for the same endpoint, game and portal player", async (t) => {
-  const first = fixture(t, { response: async () => ({ status: 401 }) });
-  first.client.startSession(session);
-  first.client.enqueue(choice);
-  await settle();
-  first.client.stop();
-  for (const changed of [
-    { endpoint: config.endpoint + "other" }, { gameId: "other-game" }, { playerId: "other-player" },
-  ]) {
-    const f = fixture(t, { storage: first.storage, configuration: { ...config, ...changed } });
-    await settle();
-    assert.equal(f.calls.length, 0);
-    assert.equal(f.storage.length, 1);
-  }
-  const recovered = fixture(t, { storage: first.storage });
-  await settle();
-  assert.equal(recovered.calls.length, 1);
-  assert.equal(recovered.calls[0].options.body, first.calls[0].options.body);
-  assert.equal(first.storage.length, 0);
-});
-
-test("a new run does not discard pending decisions or alter their session", async (t) => {
-  let resolveFirst;
-  const f = fixture(t, { response: (_url, _options, count) => count === 1
-    ? new Promise((resolve) => { resolveFirst = resolve; }) : Promise.resolve({ status: 204 }) });
-  f.client.startSession(session);
-  f.client.enqueue(choice);
-  const nextSession = f.client.startSession();
-  f.client.enqueue(choice);
-  resolveFirst({ status: 204 });
-  await settle();
-  assert.equal(JSON.parse(f.calls[0].options.body).metadata.session_id, session);
-  assert.equal(JSON.parse(f.calls[1].options.body).metadata.session_id, nextSession);
-  assert.equal(JSON.parse(f.calls[1].options.body).metadata.sequence, "1");
-});
-
-test("storage failure delays transmission until the decision can be persisted", async (t) => {
+test("leftover records of the old outbox are removed and never sent; local decision log is kept", async (t) => {
   const storage = new MemoryStorage();
-  const setItem = storage.setItem.bind(storage);
-  storage.setItem = () => { throw new Error("quota"); };
+  storage.setItem(`${CHOICE_OUTBOX_PREFIX}${session}_1`, JSON.stringify({ endpoint: config.endpoint, payload: { bit: 1 } }));
+  storage.setItem(CHOICE_OUTBOX_PREFIX + "bad", "{");
+  storage.setItem("goldminer:decision-detail:v1", "[]");
   const f = fixture(t, { storage });
-  f.client.startSession(session);
-  f.client.enqueue(choice);
   await settle();
   assert.equal(f.calls.length, 0);
-  assert.equal(f.client.pending.size, 1);
-  storage.setItem = setItem;
-  await f.advance(500);
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.storage.length, 0);
+  assert.deepEqual([...storage.values.keys()], ["goldminer:decision-detail:v1"]);
 });
 
-test("cleanup failure retries cleanup without another POST after acknowledgment", async (t) => {
-  const storage = new MemoryStorage();
-  const removeItem = storage.removeItem.bind(storage);
-  storage.removeItem = () => { throw new Error("cleanup failed"); };
-  const f = fixture(t, { storage });
-  f.client.startSession(session);
-  f.client.enqueue(choice);
-  await settle();
-  assert.equal(f.storage.length, 1);
-  await f.advance(500);
-  assert.equal(f.calls.length, 1);
-  storage.removeItem = removeItem;
-  await f.advance(500);
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.storage.length, 0);
-});
-
-test("invalid and legacy outbox records are kept without sending or reassigning them", async (t) => {
-  const storage = new MemoryStorage();
-  storage.setItem(CHOICE_OUTBOX_PREFIX + "bad", "{");
-  storage.setItem("goldminer:decision-detail:v1", JSON.stringify([{ nick: "local-nick", decision: 1 }]));
-  const f = fixture(t, { storage });
+test("invalid decisions are not sent", async (t) => {
+  const f = fixture(t);
   f.client.startSession(session);
   f.client.enqueue({ ...choice, decision: 2 });
   f.client.enqueue({ ...choice, elapsedMs: NaN });
+  f.client.enqueue({ ...choice, elapsedMs: -1 });
+  f.client.enqueue({ ...choice, timestampGeneration: "nope" });
   await settle();
   assert.equal(f.calls.length, 0);
-  assert.equal(storage.length, 2);
+});
+
+test("a new session changes session_id of later bits", async (t) => {
+  const f = fixture(t);
+  f.client.startSession(session);
+  f.client.enqueue(choice);
+  f.client.startSession("11111111-2222-4333-8444-555555555555");
+  f.client.enqueue(choice);
+  const second = JSON.parse(f.calls[1].options.body).metadata;
+  assert.equal(second.session_id, "11111111-2222-4333-8444-555555555555");
 });
 
 test("missing API configuration sends nothing, with no fallback to Vercel Blob", async (t) => {
