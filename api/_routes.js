@@ -160,15 +160,16 @@ export function createDecisionLogCsvReadMiddleware(rootPath) {
 }
 
 /**
- * The miner-nick route needs @vercel/blob. It is loaded lazily, so the server still starts
- * (and the game still works) when that package is missing - the route then answers 503.
+ * The miner-nick route (Vercel Blob counter) is not used by the game itself - nicks are created in
+ * the browser. It needs @vercel/blob, which the published package does not contain, so it is
+ * loaded lazily: without the module (or the file) the route answers 503 and everything else works.
  */
 async function loadMinerNickHandler(token, logger) {
   try {
     const { createMinerNickHandler } = await import("./miner-nick.js");
     return createMinerNickHandler(token);
-  } catch (error) {
-    logger.warn(`  [WARNING] Miner-nick route unavailable (@vercel/blob not installed?): ${error?.message ?? error}`);
+  } catch {
+    logger.info("  /api/miner-nick: off in this package (not used by the game)");
     return (_req, res) => {
       res.statusCode = 503;
       res.setHeader("Content-Type", "application/json; charset=utf-8");

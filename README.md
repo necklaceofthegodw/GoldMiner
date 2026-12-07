@@ -61,27 +61,35 @@ logged in the browser console).
 - Double-click **`publish.bat`** (or run `scripts\publish.ps1`). It:
   - builds the app here (`npm run build`),
   - creates `publish/` with only the runtime files: `dist/`, `server.mjs`, the server files from
-    `api/` (`_productionServer.js`, `_routes.js`, `_basePath.js`, `arm.js`, `launch.js`,
-    `miner-nick.js`, `_miner-counter.js`), `src/game/portalLaunch.js`, `start.bat`, `start.sh`,
-    `portal_launch_test.html`, `README.md`, `.env.example` and a minimal `package.json`,
-  - installs only the runtime module `@vercel/blob` (pure JavaScript, works on every system) -
-    no Vite, React tooling or ESLint,
+    `api/` (`_productionServer.js`, `_routes.js`, `_basePath.js`, `arm.js`, `launch.js`),
+    `src/game/portalLaunch.js`, `start.bat`, `start.sh`, `portal_launch_test.html`, `README.md`,
+    `.env.example` and a minimal `package.json`,
+  - installs nothing: no `node_modules`, no Vite, React tooling or ESLint - the server uses only
+    Node.js itself,
   - for `-Target all` (default) or `win`: downloads the portable Node.js 26 zip (`win-x64`) from
-    nodejs.org, verifies its SHA256, caches it in `.cache/node/` and puts it in `publish/node/`,
+    nodejs.org, verifies its SHA256, caches it in `.cache/node/` and puts **only `node.exe`**
+    (and its `LICENSE`) in `publish/node/` - no npm/npx/corepack,
   - starts the packaged server once (smoke test) and creates **`GoldMiner-publish-<Target>.zip`**
     (a `GoldMiner` folder, without `.env` and `logs`).
   Existing `publish/logs/` and `publish/.env` are kept.
-  Options: `-Target all|win|linux -NodeMajor 26 -Arch win-x64 -OutDir publish -NoZip`.
-  `-Target linux` leaves out the portable Node.js (much smaller package; the target needs
-  Node.js 20+, e.g. a Linux server).
+  Options: `-Target all|win|app -NodeMajor 26 -Arch win-x64 -OutDir publish -NoZip`
+  (`-Target linux` = `app`).
+
+  | Target | Content | Use |
+  | --- | --- | --- |
+  | `all` (default), `win` | game + portable `node\node.exe` (~100 MB, mostly Node.js) | first installation on Windows computers without Node.js |
+  | `app` | **game only** (well under 1 MB) | updates; Linux; any computer with Node.js 20+ |
+
+  Node.js is needed only once: after the first `all` package, update a Windows computer with an
+  `app` package (unpack it over the old folder - `node\` stays) or install Node.js 20+ there.
 - `.env` is **not** in the package. Create `.env` from `.env.example` on the target and set
   `ARM_API_KEY` - without it no decision reaches the arm (the server logs a warning at start).
 - Copy the `publish` folder or unpack the zip on the target computer.
 
 ### 2. Run (on the target computer)
 
-- **Windows:** double-click **`start.bat`**. It uses the bundled `node\node.exe` (falling back to
-  a system Node.js 20+).
+- **Windows:** double-click **`start.bat`**. It uses `node\node.exe` from the game folder (falling back
+  to a system Node.js 20+).
 - **Linux:** `sh start.sh` (system Node.js 20+), or run `node server.mjs` directly (systemd below).
 
 The server starts at `http://localhost:4173/game/goldminer/` (it does not open a browser).
@@ -104,8 +112,9 @@ prefix of the build at startup (it prints `Build made for "..." - served under "
 node server.mjs [--port 4173] [--host [address]] [--build]
 ```
 
-- It needs only Node.js 20+ and the files of the package; it serves `dist/` and the `/api` routes
-  itself (`api/_productionServer.js` + `api/_routes.js`). Vite is not used.
+- It needs only Node.js 20+ and the files of the package (no `node_modules`); it serves `dist/`
+  and the `/api` routes itself (`api/_productionServer.js` + `api/_routes.js`). Vite is not used.
+  `/api/miner-nick` (Vercel Blob counter, not used by the game) answers 503 in the package.
 - It works from any working directory: `.env`, `dist` and `logs` are always taken from the
   folder of `server.mjs`. Real environment variables take precedence over `.env`
   (`.env`, `.env.local`, `.env.production`, `.env.production.local`, as in Vite).
