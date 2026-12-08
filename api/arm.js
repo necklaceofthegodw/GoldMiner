@@ -4,6 +4,16 @@
 
 const MAX_BODY_BYTES = 16384;
 const MAX_DETAIL_CHARS = 1000;
+const UPSTREAM_TIMEOUT_MS = 4000;
+const NETWORK_HINTS = {
+  ECONNREFUSED: "connection refused - nothing listens on that address/port",
+  ENOTFOUND: "host name not found",
+  EAI_AGAIN: "host name could not be resolved (DNS)",
+  ETIMEDOUT: "connection timed out - host unreachable from the game server (network/firewall)",
+  EHOSTUNREACH: "host unreachable from the game server (network/firewall)",
+  ENETUNREACH: "network unreachable from the game server",
+  ECONNRESET: "connection reset by the arm",
+};
 const HEADER_VALUE = /^[\x20-\x7e]+$/;
 
 export function parseArmEndpoint(value) {
@@ -30,6 +40,32 @@ async function readBody(req) {
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) break;
   }
   return body;
+}
+
+/**
+ * Readable reason of a failed request to the arm (Node's fetch only says "fetch failed").
+ * Shown in the server log and in the 502 answer, so it is visible in the browser too.
+ */
+export function describeFetchError(error, target) {
+  let reason;
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+    reason = `no answer within ${UPSTREAM_TIMEOUT_MS / 1000} s (timeout)`;
+  } else {
+    const cause = error?.cause;
+    const inner = cause?.errors?.[0] ?? cause;
+    if (inner?.code) {
+      const hint = NETWORK_HINTS[inner.code];
+      reason = `${inner.message || inner.code}${hint ? ` (${hint})` : ""}`;
+    } else if (/redirect/i.test(cause?.message ?? error?.message ?? "")) {
+      reason = "the arm answered with a redirect - check the armEndpoint path (trailing slash, letter case; expected .../api/v1/data)";
+    } else {
+      reason = cause?.message || error?.message || String(error);
+    }
+  }
+  if (target && /^(localhost|127\.|\[::1\]$|0\.0\.0\.0$)/i.test(target.hostname)) {
+    reason += ` - note: armEndpoint ${target.host} points at the game server itself, not at the arm`;
+  }
+  return reason;
 }
 
 export function createArmHandler(fetchImpl = globalThis.fetch, env = process.env, log = console) {
@@ -98,7 +134,7 @@ export function createArmHandler(fetchImpl = globalThis.fetch, env = process.env
     try {
       const upstream = await fetchImpl(endpoint, {
         method: req.method, headers, ...(health ? {} : { body }),
-        redirect: "error", signal: AbortSignal.timeout(4000),
+        redirect: "error", signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
       // No retries anywhere: each decision is sent once.
       const detail = typeof upstream.text === "function" ? (await upstream.text()).slice(0, MAX_DETAIL_CHARS) : "";
@@ -108,8 +144,9 @@ export function createArmHandler(fetchImpl = globalThis.fetch, env = process.env
       // The arm's reply (e.g. {"detail":"Invalid API key"}) is passed on so it is visible in the browser too.
       send(res, upstream.status, detail || undefined);
     } catch (error) {
-      log.warn(`[arm] request to ${target.origin} failed: ${error?.message ?? error}`);
-      send(res, 502, "Arm request failed");
+      const reason = describeFetchError(error, target);
+      log.warn(`[arm] request to ${endpoint} failed: ${reason}`);
+      send(res, 502, `Arm request failed (${endpoint}): ${reason}`);
     }
   };
 }

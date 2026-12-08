@@ -144,6 +144,28 @@ test("network failure answers 502", async () => {
   assert.equal(res.statusCode, 502);
 });
 
+test("502 says why the arm could not be reached (log and answer)", async () => {
+  const failures = [
+    [Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8000"), { code: "ECONNREFUSED" }) }),
+      "http://localhost:8000/Data", /ECONNREFUSED 127\.0\.0\.1:8000 \(connection refused.*points at the game server itself/],
+    [Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ETIMEDOUT 10.0.0.5:8002"), { code: "ETIMEDOUT" }) }),
+      ALICE, /ETIMEDOUT 10\.0\.0\.5:8002 \(connection timed out/],
+    [Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") }), ALICE, /redirect - check the armEndpoint path/],
+    [Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }), ALICE, /no answer within 4 s/],
+  ];
+  for (const [error, endpoint, expected] of failures) {
+    const logged = [];
+    const handler = createArmHandler(async () => { throw error; }, { ARM_API_KEY: "game-key" }, { error() {}, warn: (line) => logged.push(line) });
+    const res = response();
+    await handler(decision(endpoint), res);
+    assert.equal(res.statusCode, 502);
+    assert.match(res.body, expected);
+    assert.match(res.body, /^Arm request failed \(http/);
+    assert.match(logged[0], expected);
+    assert.ok(!res.body.includes("game-key") && !logged[0].includes("game-key"));
+  }
+});
+
 test("relay endpoint and check follow the app base path", (t) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   const location = new URL("https://host.example/game/goldminer/");

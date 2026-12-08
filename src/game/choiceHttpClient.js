@@ -116,7 +116,10 @@ export class ChoiceHttpClient {
         redirect: "error",
       });
       if (!this.stopped && (response.status < 200 || response.status >= 300)) {
-        this.reportError(`Gold Miner: bit rejected with HTTP ${response.status} (not resent).`);
+        // The relay passes on the arm's reply or the reason it could not reach the arm.
+        let detail = "";
+        try { detail = typeof response.text === "function" ? (await response.text()).slice(0, 400) : ""; } catch { /* no body */ }
+        this.reportError(`Gold Miner: bit rejected with HTTP ${response.status} (not resent)${detail ? `: ${detail}` : "."}`);
       }
     } catch (error) {
       if (!this.stopped) {

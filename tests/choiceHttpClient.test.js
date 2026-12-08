@@ -98,6 +98,17 @@ test("game_state goes to metadata; the final bit is random and carries game_fina
   assert.equal(f.calls.length, 2);
 });
 
+test("the reason of a rejected bit is shown in the console", async (t) => {
+  const f = fixture(t, { response: async () => ({ status: 502, text: async () => "Arm request failed (http://localhost:8000/Data): connect ECONNREFUSED" }) });
+  f.client.startSession(session);
+  f.client.enqueue(choice);
+  await settle();
+  await settle();
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0], /HTTP 502 \(not resent\): Arm request failed \(http:\/\/localhost:8000\/Data\): connect ECONNREFUSED/);
+  assert.equal(f.calls.length, 1);
+});
+
 test("2xx responses are accepted silently", async (t) => {
   for (const status of [200, 201, 202, 204, 299]) {
     const f = fixture(t, { response: async () => ({ status }) });
