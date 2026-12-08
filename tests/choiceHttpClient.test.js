@@ -73,13 +73,29 @@ test("each decision is POSTed immediately and in parallel, with the exact Batysk
   });
   assert.deepEqual(JSON.parse(request.options.body), {
     bit: 1, timestamp_generation: generatedAt,
-    metadata: { session_id: session, game_time: 42.5 },
+    metadata: { session_id: session, game_time: 42.5, dummy_bit: false },
   });
   const second = JSON.parse(f.calls[1].options.body);
   assert.equal(second.bit, 0);
   assert.equal("sequence" in second.metadata, false); // Order does not matter.
   assert.equal(second.metadata.game_time, 44.001);
   assert.equal(f.storage.length, 0); // Nothing is written to localStorage.
+});
+
+test("game_state goes to metadata; the final bit is random and carries game_final", async (t) => {
+  const f = fixture(t);
+  f.client.randomBit = () => 1;
+  f.client.startSession(session);
+  const gameState = { cause: "rock", item: { kind: "rock", value: 20 }, hook: { angle_deg: -30.25 } };
+  f.client.enqueue({ ...choice, decision: 0, gameState });
+  assert.deepEqual(JSON.parse(f.calls[0].options.body).metadata, { session_id: session, game_time: 42.5, dummy_bit: false, game_state: gameState });
+  assert.equal(f.client.sendFinal({ elapsedMs: 90000, summary: { reason: "slot_end" } }), true);
+  const final = JSON.parse(f.calls[1].options.body);
+  assert.equal(final.bit, 1);
+  assert.equal(final.timestamp_generation, generatedAt);
+  assert.deepEqual(final.metadata, { session_id: session, game_time: 90, dummy_bit: true, final: true, game_final: { reason: "slot_end" } });
+  assert.equal(f.client.sendFinal({ elapsedMs: 1, summary: null }), false);
+  assert.equal(f.calls.length, 2);
 });
 
 test("2xx responses are accepted silently", async (t) => {

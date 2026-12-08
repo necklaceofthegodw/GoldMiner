@@ -9,6 +9,7 @@ const experimentSlot = readExperimentSlot();
 let localDecisionRows = loadLocalDecisionRows();
 let activeNick = "";
 let activeSessionId = "";
+let activeSession = null; // { startedAt, total, ones, zeros, finalSent }
 
 function normalizeNick(nick) {
   return String(nick ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 64);
@@ -39,6 +40,9 @@ export function appendDecisionEntries(entries) {
       elapsedMs: entry.elapsedMs, decision: entry.decision, loggedAt,
     });
     changed = true;
+    activeSession.total += 1;
+    if (entry.decision === 1) activeSession.ones += 1; else activeSession.zeros += 1;
+    // game_state goes only to the arm; the local log keeps its small format.
     httpClient.enqueue({ ...entry, timestampGeneration: loggedAt });
   }
   if (!changed) return;
@@ -55,6 +59,38 @@ export function startDecisionSession(nick) {
   if (!normalizedNick) return;
   activeNick = normalizedNick;
   activeSessionId = httpClient.startSession();
+  activeSession = { startedAt: new Date().toISOString(), total: 0, ones: 0, zeros: 0, finalSent: false };
+}
+
+/**
+ * Sends the final bit with the whole game summary (metadata.game_final) - once per session.
+ * Allowed until the very end of the slot (the summary screen comes 10 s before it).
+ * @param {object} options
+ * @param {"run_complete"|"slot_end"} options.reason
+ * @param {number} options.elapsedMs   game time of the session
+ * @param {object} options.game        getGameSummary(engine)
+ * @param {object} [options.experiment] { maxLevel, money } shown on the summary screen
+ */
+export function sendGameFinal({ reason, elapsedMs, game, experiment = null }) {
+  if (!activeSession || activeSession.finalSent || !activeSessionId) return false;
+  if (experimentSlot && (experimentSlot.invalid || Date.now() >= experimentSlot.endAt)) return false;
+  const finishedAt = new Date().toISOString();
+  const summary = {
+    reason,
+    nick: activeNick,
+    started_at: activeSession.startedAt,
+    finished_at: finishedAt,
+    score: {
+      money_earned: experiment ? experiment.money : game?.stats?.totalEarned ?? 0,
+      max_level: experiment ? experiment.maxLevel : game?.level ?? 0,
+      bank: game?.bank ?? 0,
+      levels_completed: Array.isArray(game?.history) ? game.history.filter((entry) => entry.success).length : 0,
+    },
+    bits: { total: activeSession.total, ones: activeSession.ones, zeros: activeSession.zeros },
+    game,
+  };
+  activeSession.finalSent = httpClient.sendFinal({ elapsedMs, summary });
+  return activeSession.finalSent;
 }
 
 export function getLocalDecisionExportCount() {

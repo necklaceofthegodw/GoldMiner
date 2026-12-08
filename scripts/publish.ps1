@@ -11,7 +11,10 @@
      Windows and Linux). Vite, React tooling and ESLint are NOT installed in the package.
   4. -Target all|win: adds the portable Node.js for Windows (node\) so nothing has to be installed
      on Windows laptops. Linux uses the system Node.js 20+ (start.sh).
-  5. Starts the packaged server once as a smoke test and creates GoldMiner-publish-<Target>.zip.
+  5. Writes .env into the package (from .env.example, or the kept publish\.env) with ARM_API_KEY
+     set to -ArmApiKey, so the package works right after unpacking.
+  6. Starts the packaged server once as a smoke test and creates GoldMiner-publish-<Target>.zip
+     (with .env, without logs).
 
   Copy the folder or the zip to the target computer:
     Windows:  start.bat
@@ -29,6 +32,8 @@ param(
   [int]$NodeMajor = 26,
   [string]$Arch = "win-x64",
   [string]$OutDir = "publish",
+  # Game key sent as X-API-Key to the arms; written to .env in the package.
+  [string]$ArmApiKey = "lk387HFL2Kjfo23asdh953oidfmaofdmaukf9amvf9wemdilJF98WMSDIAvASHFJ",
   [switch]$NoZip
 )
 
@@ -150,6 +155,21 @@ $StartSh = Join-Path $Publish "start.sh"
 $ShText = [IO.File]::ReadAllText($StartSh) -replace "`r`n", "`n"
 [IO.File]::WriteAllText($StartSh, $ShText, (New-Object Text.UTF8Encoding($false)))
 
+# .env with the arm key: the kept publish\.env (other settings stay as they were) or .env.example.
+$EnvPath = Join-Path $Publish ".env"
+if (Test-Path $EnvPath) {
+  $EnvLines = @(Get-Content $EnvPath)
+} else {
+  $EnvLines = @(Get-Content (Join-Path $Root ".env.example"))
+}
+if (@($EnvLines | Where-Object { $_ -match '^\s*ARM_API_KEY\s*=' }).Count -gt 0) {
+  $EnvLines = @($EnvLines | ForEach-Object { if ($_ -match '^\s*ARM_API_KEY\s*=') { "ARM_API_KEY=$ArmApiKey" } else { $_ } })
+} else {
+  $EnvLines += "ARM_API_KEY=$ArmApiKey"
+}
+[IO.File]::WriteAllText($EnvPath, (($EnvLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+Write-Host "Wrote $OutDir\.env (ARM_API_KEY set)."
+
 # Minimal package.json: ES modules + the only runtime dependency, pinned to the version in package-lock.json.
 # (Regex, not ConvertFrom-Json: Windows PowerShell 5.1 cannot parse the lock file's empty "" key.)
 $LockText = Get-Content (Join-Path $Root "package-lock.json") -Raw
@@ -224,7 +244,7 @@ if (-not $NoZip) {
     $PrefixLength = $PublishFull.Length + 1
     Get-ChildItem $Publish -Recurse -File -Force | ForEach-Object {
       $Relative = $_.FullName.Substring($PrefixLength).Replace('\', '/')
-      if ($Relative -eq ".env" -or $Relative -like "logs/*") { return }   # private data stays local
+      if ($Relative -like "logs/*") { return }                            # logs stay local
       [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, $_.FullName, "GoldMiner/$Relative", [IO.Compression.CompressionLevel]::Optimal)
     }
   } finally { $Zip.Dispose() }
@@ -236,10 +256,10 @@ Write-Host ""
 Write-Host "Done: $PublishFull ($SizeMb MB, target: $Target)" -ForegroundColor Green
 if (-not $NoZip) {
   $ZipMb = [math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
-  Write-Host "Zip:  $ZipPath ($ZipMb MB) - contains the GoldMiner folder, without .env and logs."
+  Write-Host "Zip:  $ZipPath ($ZipMb MB) - contains the GoldMiner folder with .env (ARM_API_KEY set), without logs."
 }
 Write-Host "Built for URL prefix (BASE_PATH): $BasePath  ->  http://localhost:4173$BasePath"
 Write-Host "  (another BASE_PATH in .env on the target is adapted at startup - no rebuild needed)"
 if ($WithNode) { Write-Host "Windows: run start.bat (portable Node.js included)." } else { Write-Host "Windows: run start.bat (needs Node.js 20+ installed)." }
 Write-Host "Linux:   sh start.sh (needs Node.js 20+), or systemd: node server.mjs --port 4173 --host 127.0.0.1"
-Write-Host "The .env file is not part of the package - create it from .env.example and set ARM_API_KEY."
+Write-Host "The package contains .env with ARM_API_KEY - keep the zip private (it holds the arm key)."

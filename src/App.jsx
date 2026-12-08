@@ -8,7 +8,9 @@ import {
   consumeDecisionEvents,
   createEngine,
   drawEngine,
+  getGameSummary,
   getSaveData,
+  getSessionElapsedMs,
   getSnapshot,
   nextLevel,
   purchaseShopItem,
@@ -19,6 +21,7 @@ import {
 } from "./game/engine";
 import {
   appendDecisionEntries,
+  sendGameFinal,
   startDecisionSession,
 } from "./game/decisionLogClient";
 import { GAME_ICON_SOURCES } from "./game/iconSources";
@@ -150,6 +153,11 @@ function App() {
         previousPhase = engine.phase;
         saveGameSave(getSaveData(engine));
 
+        if (engine.phase === "run-complete") {
+          // All levels cleared: the last bit carries the whole game summary.
+          sendGameFinal({ reason: "run_complete", elapsedMs: getSessionElapsedMs(engine), game: getGameSummary(engine) });
+        }
+
         if (oldPhase === "playing" && engine.phase === "shop") {
           setShowLevelSummary(true);
           if (summaryTimerRef.current) window.clearTimeout(summaryTimerRef.current);
@@ -279,6 +287,18 @@ function App() {
       startingRunRef.current = false;
     }
   }, [engine, refreshSnapshot, requestFullscreen, requestLandscapeLock, slot]);
+
+  useEffect(() => {
+    // End of the experiment slot (summary screen): the last bit carries the whole game summary.
+    // Sent once per session - not again if it was already sent when all levels were cleared.
+    if (slotStatus !== "summary" || !hasEnteredGame) return;
+    sendGameFinal({
+      reason: "slot_end",
+      elapsedMs: getSessionElapsedMs(engine),
+      game: getGameSummary(engine),
+      experiment: { ...experimentSummaryRef.current },
+    });
+  }, [engine, hasEnteredGame, slotStatus]);
 
   useEffect(() => {
     if (hasEnteredGame || ["ended", "invalid", "summary"].includes(slotStatus)) return undefined;

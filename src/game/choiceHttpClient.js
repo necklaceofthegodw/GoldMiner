@@ -5,6 +5,10 @@ import { randomUuid } from "./minerIdentity.js";
 export const CHOICE_OUTBOX_PREFIX = "goldminer:choice-http:outbox:v1:";
 const REQUEST_TIMEOUT_MS = 5000;
 
+function cryptoRandomBit() {
+  return globalThis.crypto.getRandomValues(new Uint8Array(1))[0] & 1;
+}
+
 function browserStorage() {
   try { return globalThis.localStorage; } catch { return null; }
 }
@@ -35,6 +39,7 @@ export class ChoiceHttpClient {
     setTimer = (...args) => globalThis.setTimeout(...args),
     clearTimer = (id) => globalThis.clearTimeout(id),
     reportError = (message) => console.error(message),
+    randomBit = cryptoRandomBit,
   } = {}) {
     this.config = { ...config };
     this.fetchImpl = fetchImpl;
@@ -42,6 +47,7 @@ export class ChoiceHttpClient {
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
     this.reportError = reportError;
+    this.randomBit = randomBit;
     this.configured = isChoiceHttpConfigured(this.config);
     this.headers = {
       "Content-Type": "application/json",
@@ -63,18 +69,36 @@ export class ChoiceHttpClient {
     return sessionId;
   }
 
-  /** Sends one decision right away. Name kept for compatibility with decisionLogClient. */
-  enqueue({ decision, elapsedMs, timestampGeneration }) {
+  /**
+   * Sends one decision right away. Name kept for compatibility with decisionLogClient.
+   * gameState (optional) goes to metadata.game_state.
+   */
+  enqueue({ decision, elapsedMs, timestampGeneration, gameState }) {
     if (this.stopped || !this.sessionId || !this.configured) return;
     if ((decision !== 0 && decision !== 1) || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
     const timestamp = timestampGeneration ?? new Date(this.now()).toISOString();
     if (!Number.isFinite(Date.parse(timestamp))) return;
-    const body = JSON.stringify({
-      bit: decision,
-      timestamp_generation: timestamp,
-      metadata: { session_id: this.sessionId, game_time: elapsedMs / 1000 },
-    });
-    void this.send(body);
+    // dummy_bit: false = a real bit from the game (true only for the final summary bit).
+    const metadata = { session_id: this.sessionId, game_time: elapsedMs / 1000, dummy_bit: false };
+    if (gameState && typeof gameState === "object") metadata.game_state = gameState;
+    void this.send(JSON.stringify({ bit: decision, timestamp_generation: timestamp, metadata }));
+  }
+
+  /**
+   * The last bit of a game: a random bit (crypto) carrying the whole game summary in
+   * metadata.game_final. metadata.dummy_bit = true (and final = true) lets the receiver tell it
+   * apart from game bits and ignore its bit value.
+   * Sent once, like every other bit - no retries.
+   */
+  sendFinal({ elapsedMs, summary }) {
+    if (this.stopped || !this.sessionId || !this.configured) return false;
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || !summary || typeof summary !== "object") return false;
+    void this.send(JSON.stringify({
+      bit: this.randomBit(),
+      timestamp_generation: new Date(this.now()).toISOString(),
+      metadata: { session_id: this.sessionId, game_time: elapsedMs / 1000, dummy_bit: true, final: true, game_final: summary },
+    }));
+    return true;
   }
 
   async send(body) {

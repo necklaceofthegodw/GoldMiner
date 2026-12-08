@@ -1,5 +1,5 @@
-import { GAME_LEVELS, createSeededRandom, generateLevel } from "./levels";
-import { GAME_ICON_SOURCES } from "./iconSources";
+import { GAME_LEVELS, createSeededRandom, generateLevel } from "./levels.js";
+import { GAME_ICON_SOURCES } from "./iconSources.js";
 import { appUrl } from "./basePath.js";
 
 export const GAME_WIDTH = 960;
@@ -180,15 +180,84 @@ function getItemById(items, id) {
   return items.find((item) => item.id === id) ?? null;
 }
 
-function pushDecision(engine, value) {
+function roundTo(value, digits = 2) {
+  const factor = 10 ** digits;
+  return Number.isFinite(value) ? Math.round(value * factor) / factor : null;
+}
+
+function countRemainingItems(items) {
+  const counts = { gold: 0, diamond: 0, mystery: 0, rock: 0 };
+  for (const item of items) {
+    if (!item.captured && Object.hasOwn(counts, item.kind)) counts[item.kind] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Game state sent with every bit (metadata.game_state). Captured at the moment the bit is
+ * generated, so it describes exactly what caused it. Kept compact - bits must stay fast.
+ * cause: gold | diamond | mystery | rock | miss (the hook reached the edge empty) | shop
+ */
+export function getBitGameState(engine, cause, item = null) {
+  const hook = engine.hook;
+  const tip = getHookTip(hook);
+  const state = {
+    cause,
+    item: item ? { kind: item.kind, value: item.value } : null,
+    phase: engine.phase,
+    level: engine.levelIndex + 1,
+    total_levels: MAX_LEVEL,
+    goal: engine.goal,
+    money: engine.money,
+    bank: engine.bank,
+    time_limit: roundTo(engine.timeLimit),
+    time_left: roundTo(engine.timeLeft),
+    hook: {
+      state: hook.state,
+      angle_deg: roundTo((hook.angle * 180) / Math.PI),
+      swing_direction: hook.swingDirection,
+      length: roundTo(hook.length, 1),
+      tip_x: roundTo(tip.x, 1),
+      tip_y: roundTo(tip.y, 1),
+    },
+    level_decisions: { ones: engine.oneDecisions, zeros: engine.zeroDecisions },
+    run_decisions: { ones: engine.runOneDecisions, zeros: engine.runZeroDecisions },
+    items_left: countRemainingItems(engine.items),
+    upgrades: { ...engine.upgrades },
+    inventory: { ...engine.inventory },
+    max_unlocked_level: engine.maxUnlockedLevel,
+    last_reward: engine.lastReward,
+  };
+  if (cause === "shop") state.shop_purchases = { ...engine.shopPurchases };
+  return state;
+}
+
+/** Full summary of the game, sent once at the end (metadata.game_final.game). */
+export function getGameSummary(engine) {
+  const snapshot = getSnapshot(engine);
+  delete snapshot.shopCatalog;
+  delete snapshot.settings;
+  delete snapshot.messageTone;
+  return snapshot;
+}
+
+export function getSessionElapsedMs(engine) {
+  return Math.max(0, Math.round(getNowMs() - engine.sessionStartedAtMs));
+}
+
+function pushDecision(engine, value, cause, item = null) {
   const decision = value === 1 ? 1 : 0;
-  const elapsedMs = Math.max(0, Math.round(getNowMs() - engine.sessionStartedAtMs));
+  const elapsedMs = getSessionElapsedMs(engine);
   engine.decisions.push(decision);
-  engine.decisionEvents.push({ elapsedMs, decision, timestampGeneration: new Date().toISOString() });
   if (decision === 1) engine.oneDecisions += 1;
   if (decision === 0) engine.zeroDecisions += 1;
   if (decision === 1) engine.runOneDecisions += 1;
   if (decision === 0) engine.runZeroDecisions += 1;
+  // Counters are updated first, so game_state already includes this bit.
+  engine.decisionEvents.push({
+    elapsedMs, decision, timestampGeneration: new Date().toISOString(),
+    gameState: getBitGameState(engine, cause, item),
+  });
 }
 
 function createShopDecisionMap() {
@@ -201,7 +270,7 @@ function createShopDecisionMap() {
 
 function pushShopDecisions(engine) {
   const boughtAnythingInShop = SHOP_ITEMS.some((item) => (engine.shopPurchases[item.id] ?? 0) > 0);
-  pushDecision(engine, boughtAnythingInShop ? 1 : 0);
+  pushDecision(engine, boughtAnythingInShop ? 1 : 0, "shop");
 }
 
 function setMessage(engine, text, tone = "neutral") {
@@ -312,19 +381,19 @@ function resolveHookReturn(engine) {
       engine.money += target.value;
       addMoneyFlyup(engine, target.value, target.x, target.y);
       engine.stats.goldCaught += 1;
-      pushDecision(engine, 1);
+      pushDecision(engine, 1, "gold", target);
       setMessage(engine, `Gold secured: +$${target.value}`, "good");
       emitAudio(engine, "gold");
     } else if (target.kind === "diamond") {
       engine.money += target.value;
       addMoneyFlyup(engine, target.value, target.x, target.y);
       engine.stats.diamondCaught += 1;
-      pushDecision(engine, 1);
+      pushDecision(engine, 1, "diamond", target);
       setMessage(engine, `Diamond captured: +$${target.value}`, "good");
       emitAudio(engine, "diamond");
     } else if (target.kind === "mystery") {
       engine.stats.mysteryCaught += 1;
-      pushDecision(engine, 1);
+      pushDecision(engine, 1, "mystery", target);
       const mystery = rollMystery(engine, target.value);
       engine.money += mystery.money;
       addMoneyFlyup(engine, mystery.money, target.x, target.y);
@@ -335,7 +404,7 @@ function resolveHookReturn(engine) {
       engine.money += target.value;
       addMoneyFlyup(engine, target.value, target.x, target.y);
       engine.stats.rockCaught += 1;
-      pushDecision(engine, 0);
+      pushDecision(engine, 0, "rock", target);
       setMessage(
         engine,
         target.value > 0 ? `Rock fragments sold: +$${target.value}` : "Rock snagged. No payout.",
@@ -422,7 +491,7 @@ function updateHook(engine, dt) {
     const tip = getHookTip(hook);
     const hitBoundary = tip.x < 8 || tip.x > GAME_WIDTH - 8 || tip.y > GAME_HEIGHT - 8 || hook.length >= hook.maxLength;
     if (hitBoundary) {
-      pushDecision(engine, 0);
+      pushDecision(engine, 0, "miss");
       hook.state = "retracting";
       hook.targetId = null;
       return;

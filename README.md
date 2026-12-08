@@ -69,13 +69,15 @@ logged in the browser console).
   - for `-Target all` (default) or `win`: downloads the portable Node.js 26 zip (`win-x64`) from
     nodejs.org, verifies its SHA256, caches it in `.cache/node/` and puts it in `publish/node/`,
   - starts the packaged server once (smoke test) and creates **`GoldMiner-publish-<Target>.zip`**
-    (a `GoldMiner` folder, without `.env` and `logs`).
-  Existing `publish/logs/` and `publish/.env` are kept.
-  Options: `-Target all|win|linux -NodeMajor 26 -Arch win-x64 -OutDir publish -NoZip`.
+    (a `GoldMiner` folder, with `.env`, without `logs`). The zip holds the arm key - keep it private.
+  Existing `publish/logs/` and `publish/.env` are kept. The script writes **`.env`** into the
+  package (from `.env.example`, or the kept `publish/.env`) with `ARM_API_KEY` set to the game key
+  (parameter `-ArmApiKey`, default: the current game key); other settings in it stay unchanged.
+  Options: `-Target all|win|linux -NodeMajor 26 -Arch win-x64 -OutDir publish -ArmApiKey <key> -NoZip`.
   `-Target linux` leaves out the portable Node.js (much smaller package; the target needs
   Node.js 20+, e.g. a Linux server).
-- `.env` is **not** in the package. Create `.env` from `.env.example` on the target and set
-  `ARM_API_KEY` - without it no decision reaches the arm (the server logs a warning at start).
+- `.env` with `ARM_API_KEY` is part of the package, so it works right after unpacking. Other
+  settings (e.g. `BASE_PATH`) can be changed in it on the target.
 - Copy the `publish` folder or unpack the zip on the target computer.
 
 ### 2. Run (on the target computer)
@@ -242,10 +244,64 @@ Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`,
   "timestamp_generation": "2026-11-13T12:00:15.123Z",
   "metadata": {
     "session_id": "37b948a6-607f-4260-8333-46577275e847",
-    "game_time": 15.1
+    "game_time": 15.1,
+    "dummy_bit": false,
+    "game_state": {
+      "cause": "gold",
+      "item": { "kind": "gold", "value": 80 },
+      "phase": "playing", "level": 3, "total_levels": 12, "goal": 1300,
+      "money": 640, "bank": 210, "time_limit": 60, "time_left": 41.37,
+      "hook": { "state": "retracting", "angle_deg": -23.41, "swing_direction": 1,
+                "length": 24, "tip_x": 470.5, "tip_y": 104.1 },
+      "level_decisions": { "ones": 5, "zeros": 2 },
+      "run_decisions": { "ones": 17, "zeros": 6 },
+      "items_left": { "gold": 3, "diamond": 1, "mystery": 2, "rock": 4 },
+      "upgrades": { "turboWinch": 1, "precisionClaw": 0, "mysteryScanner": 0 },
+      "inventory": { "timeBoost": 0 },
+      "max_unlocked_level": 3, "last_reward": 0
+    }
   }
 }
 ```
+
+`metadata.game_state` is the game state at the moment the bit was generated (`src/game/engine.js`,
+`getBitGameState`). `cause` says what produced the bit: `gold`, `diamond`, `mystery` (bit 1),
+`rock`, `miss` - the hook reached the edge empty (bit 0), or `shop` - the bit after the shop
+(1 = something was bought; then `shop_purchases` lists the purchases). Counters already include
+the bit. The angle is in degrees (0 = straight down). The local decision log does not store it.
+
+**Final bit.** At the end of a game one more bit is sent - once per session: when the experiment
+slot reaches its summary screen (`reason: "slot_end"`, 10 s before `endAt`) or when all 12 levels
+are cleared (`reason: "run_complete"`), whichever comes first. Its `bit` is random (crypto), and
+`metadata.dummy_bit: true` (plus `final: true`) marks it, so the arm can tell it apart from game
+bits and ignore its value. Every game bit has `dummy_bit: false`:
+
+```json
+{
+  "bit": 0,
+  "timestamp_generation": "2026-11-13T12:09:50.004Z",
+  "metadata": {
+    "session_id": "37b948a6-607f-4260-8333-46577275e847",
+    "game_time": 590.0,
+    "dummy_bit": true,
+    "final": true,
+    "game_final": {
+      "reason": "slot_end",
+      "nick": "c51c12d8-d33b-45a6-849b-7bbd5e9fc481",
+      "started_at": "2026-11-13T12:00:00.120Z",
+      "finished_at": "2026-11-13T12:09:50.004Z",
+      "score": { "money_earned": 15230, "max_level": 7, "bank": 830, "levels_completed": 6 },
+      "bits": { "total": 142, "ones": 98, "zeros": 44 },
+      "game": { "phase": "...", "level": 7, "history": [], "stats": {}, "upgrades": {}, "...": "getGameSummary(engine)" }
+    }
+  }
+}
+```
+
+`score.money_earned` and `score.max_level` are the values from the summary screen (for
+`run_complete`: money earned in this run and its last level). `game` is the full game summary
+(`getGameSummary`: level, money, bank, decision counters, per-level `history`, `stats`,
+`upgrades`, `inventory`, `economy`).
 
 Every HTTP 2xx acknowledges receipt. Each decision is sent immediately as its own
 request ("fire and forget"); requests run in parallel, with a 5-second timeout.
