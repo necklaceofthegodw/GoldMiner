@@ -266,9 +266,8 @@ Each decision is a separate POST, with `X-Game-ID`, `X-Player-ID`,
 
 `metadata.game_state` is the game state at the moment the bit was generated (`src/game/engine.js`,
 `getBitGameState`). `cause` says what produced the bit: `gold`, `diamond`, `mystery` (bit 1),
-`rock`, `miss` - the hook reached the edge empty (bit 0), or `shop` - the bit after the shop
-(1 = something was bought; then `shop_purchases` lists the purchases). Counters already include
-the bit. The angle is in degrees (0 = straight down). The local decision log does not store it.
+`rock`, `miss` - the hook reached the edge empty (bit 0). Leaving the shop does not generate
+a bit. Counters already include the bit. The angle is in degrees (0 = straight down). The local decision log does not store it.
 
 **Final bit.** At the end of a game one more bit is sent - once per session: when the experiment
 slot reaches its summary screen (`reason: "slot_end"`, 10 s before `endAt`) or when all 12 levels

@@ -80,6 +80,8 @@ test("each decision is POSTed immediately and in parallel, with the exact Batysk
   assert.equal("sequence" in second.metadata, false); // Order does not matter.
   assert.equal(second.metadata.game_time, 44.001);
   assert.equal(f.storage.length, 0); // Nothing is written to localStorage.
+  // No keepalive: its 64 KiB browser budget stopped all bits after ~92 bits with game_state.
+  assert.equal("keepalive" in request.options, false);
 });
 
 test("game_state goes to metadata; the final bit is random and carries game_final", async (t) => {

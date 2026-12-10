@@ -196,7 +196,7 @@ function countRemainingItems(items) {
 /**
  * Game state sent with every bit (metadata.game_state). Captured at the moment the bit is
  * generated, so it describes exactly what caused it. Kept compact - bits must stay fast.
- * cause: gold | diamond | mystery | rock | miss (the hook reached the edge empty) | shop
+ * cause: gold | diamond | mystery | rock | miss (the hook reached the edge empty)
  */
 export function getBitGameState(engine, cause, item = null) {
   const hook = engine.hook;
@@ -228,7 +228,6 @@ export function getBitGameState(engine, cause, item = null) {
     max_unlocked_level: engine.maxUnlockedLevel,
     last_reward: engine.lastReward,
   };
-  if (cause === "shop") state.shop_purchases = { ...engine.shopPurchases };
   return state;
 }
 
@@ -266,11 +265,6 @@ function createShopDecisionMap() {
     map[item.id] = 0;
   }
   return map;
-}
-
-function pushShopDecisions(engine) {
-  const boughtAnythingInShop = SHOP_ITEMS.some((item) => (engine.shopPurchases[item.id] ?? 0) > 0);
-  pushDecision(engine, boughtAnythingInShop ? 1 : 0, "shop");
 }
 
 function setMessage(engine, text, tone = "neutral") {
@@ -1048,7 +1042,7 @@ export function retryLevel(engine) {
 
 export function nextLevel(engine) {
   if (engine.phase === "shop" && engine.pendingNextLevel) {
-    pushShopDecisions(engine);
+    // Leaving the shop does not generate a bit.
     startLevel(engine, engine.pendingNextLevel);
     return;
   }

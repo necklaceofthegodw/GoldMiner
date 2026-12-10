@@ -111,11 +111,16 @@ export class ChoiceHttpClient {
         headers: this.headers,
         body,
         signal: controller.signal,
-        keepalive: true,
+        // No keepalive: browsers give keepalive requests a shared budget of 64 KiB of request
+        // bodies, and with game_state (~0.7 KB per bit) it ran out after ~92 bits (level 4-5),
+        // after which every fetch failed at once. Bits are sent while the page is open anyway.
         credentials: "omit",
         redirect: "error",
       });
-      if (!this.stopped && (response.status < 200 || response.status >= 300)) {
+      if (response.status >= 200 && response.status < 300) {
+        // Release the connection right away; the body of a success answer is not needed.
+        try { await response.body?.cancel?.(); } catch { /* already closed */ }
+      } else if (!this.stopped) {
         // The relay passes on the arm's reply or the reason it could not reach the arm.
         let detail = "";
         try { detail = typeof response.text === "function" ? (await response.text()).slice(0, 400) : ""; } catch { /* no body */ }

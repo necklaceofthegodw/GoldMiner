@@ -40,7 +40,7 @@ test("every bit carries the game state from the moment it was generated", () => 
   }
 });
 
-test("shop bit carries the purchases; the game summary is complete", () => {
+test("leaving the shop generates no bit; the game summary is complete", () => {
   const engine = createEngine();
   startLevel(engine, 1);
   engine.money = 99999;
@@ -51,13 +51,17 @@ test("shop bit carries the purchases; the game summary is complete", () => {
   engine.bank = 10000;
   assert.equal(purchaseShopItem(engine, "timeBoost").ok, true);
   nextLevel(engine);
-  const [shop] = consumeDecisionEvents(engine);
-  assert.equal(shop.decision, 1);
-  assert.equal(shop.gameState.cause, "shop");
-  assert.equal(shop.gameState.shop_purchases.timeBoost, 1);
+  assert.deepEqual(consumeDecisionEvents(engine), []); // with a purchase...
+  assert.equal(engine.phase, "playing");
+  engine.money = 99999;
+  engine.timeLeft = 0;
+  updateEngine(engine, 0.01);
+  assert.equal(engine.phase, "shop");
+  nextLevel(engine);
+  assert.deepEqual(consumeDecisionEvents(engine), []); // ...and without one
   const summary = getGameSummary(engine);
-  assert.equal(summary.level, 2);
-  assert.equal(summary.history.length, 1);
+  assert.equal(summary.level, 3);
+  assert.equal(summary.history.length, 2);
   assert.ok(summary.stats && summary.upgrades && summary.inventory);
   assert.equal("shopCatalog" in summary, false);
 });
